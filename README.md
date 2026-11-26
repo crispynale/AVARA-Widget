@@ -106,6 +106,7 @@ AVARA Platform Architecture
 - **Zero-Copy Direct Audio Decoding**: Streaming audio chunks from WebSocket are decoded directly via Web Audio API `decodeAudioData`, completely bypassing Blob URL creation and internal fetch round-trips.
 - **Fast First-Word TTS Chunking**: The server splits opening sentences at an ultra-low 8-character threshold, allowing the avatar to start speaking opening greetings within ~200-300ms while the LLM is still streaming subsequent tokens.
 - **Zero Cold-Start Model Pre-Warming**: Whisper STT models and semantic routing tables pre-warm asynchronously in background threads on FastAPI startup, preventing initial voice input latency penalties.
+- **Resilient Edge-TTS Engine**: Each TTS chunk has an independent 6-second timeout via `asyncio.wait_for`. The "No audio received" transient error (and all connection/rate-limit errors) are now correctly caught and retried with minimal back-off (0.3 s, 0.6 s). Parallel chunk requests are no longer serialized by a global lock, cutting multi-sentence latency by up to N×. If all retries fail, the response text is still displayed and the pipeline continues without blocking.
 
 ---
 

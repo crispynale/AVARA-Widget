@@ -102,27 +102,49 @@ class TTSEngine:
             logger.info(f"Edge-TTS auto-detected language: {lang}, voice: {voice}")
 
         max_retries = 3
-        # Use asyncio.Lock to prevent multiple concurrent WebSocket connections to Bing TTS from colliding
-        async with self._edge_lock:
-            for attempt in range(max_retries):
-                try:
-                    communicate = edge_tts.Communicate(text, voice)
-                    audio_data = b""
-                    async for chunk in communicate.stream():
-                        if chunk["type"] == "audio":
-                            audio_data += chunk["data"]
-                    if audio_data:
-                        yield audio_data, []
-                        return
-                except Exception as e:
-                    err_msg = str(e)
-                    is_transient = "403" in err_msg or "Invalid response status" in err_msg or "Handshake" in err_msg or "ConnectionReset" in err_msg
-                    if attempt < max_retries - 1 and is_transient:
-                        backoff = 0.35 * (attempt + 1)
-                        logger.warning(f"Edge-TTS attempt {attempt + 1} throttled ({e}), retrying in {backoff:.2f}s...")
-                        await asyncio.sleep(backoff)
-                    else:
-                        logger.error(f"Error generating Edge TTS (attempt {attempt + 1}/{max_retries}): {e}")
+        # Per-attempt timeout (seconds). Edge TTS normally responds in <1s; 6s is generous.
+        ATTEMPT_TIMEOUT = 6.0
+
+        async def _attempt(v: str) -> bytes:
+            """Single Edge-TTS attempt, returns raw audio bytes or raises."""
+            communicate = edge_tts.Communicate(text, v)
+            audio_data = b""
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    audio_data += chunk["data"]
+            if not audio_data:
+                raise RuntimeError("No audio was received. Please verify that your parameters are correct.")
+            return audio_data
+
+        # NOTE: Lock removed — it was serialising *all* sentence chunks, adding N×latency.
+        # Edge TTS does handle parallel requests; the old "collision" concern is not documented.
+        for attempt in range(max_retries):
+            try:
+                audio_data = await asyncio.wait_for(_attempt(voice), timeout=ATTEMPT_TIMEOUT)
+                yield audio_data, []
+                return
+            except asyncio.TimeoutError:
+                logger.warning(f"Edge-TTS attempt {attempt + 1}/{max_retries} timed out after {ATTEMPT_TIMEOUT}s")
+                if attempt < max_retries - 1:
+                    await asyncio.sleep(0.2 * (attempt + 1))
+            except Exception as e:
+                err_msg = str(e)
+                # Treat "No audio received", rate-limit and connection errors as transient
+                is_transient = (
+                    "No audio was received" in err_msg
+                    or "403" in err_msg
+                    or "Invalid response status" in err_msg
+                    or "Handshake" in err_msg
+                    or "ConnectionReset" in err_msg
+                    or "Connection" in err_msg
+                )
+                if attempt < max_retries - 1 and is_transient:
+                    backoff = 0.3 * (attempt + 1)
+                    logger.warning(f"Edge-TTS attempt {attempt + 1}/{max_retries} failed ({e}), retrying in {backoff:.2f}s...")
+                    await asyncio.sleep(backoff)
+                else:
+                    logger.error(f"Error generating Edge TTS (attempt {attempt + 1}/{max_retries}): {e}")
+                    return  # Give up gracefully — text already shown, only audio is lost
 
     async def _generate_elevenlabs_stream(self, text: str, api_key: str, voice_id: str) -> AsyncGenerator[Tuple[bytes, List[dict]], None]:
         url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream"
