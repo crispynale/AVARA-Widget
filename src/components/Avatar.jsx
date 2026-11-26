@@ -19,6 +19,10 @@ const MOUTH_MORPHS = [
     'f_v_18', 'd_t_n_19', 'k_g_ng_20', 'p_b_m_21'
 ];
 
+// Reusable math scratchpad to prevent GC allocations during 60+ FPS useFrame loops
+const _headPos = new THREE.Vector3();
+const _toCamera = new THREE.Vector3();
+
 function AvatarModel({ isSpeaking, isGreeting, emotion, emotionsEnabled, idleFrequency, avatarConfig, language, lipsyncMode, modelPath }) {
     const lipsyncModeRef = useRef(lipsyncMode ?? 'auto');
     useEffect(() => {
@@ -91,14 +95,17 @@ function AvatarModel({ isSpeaking, isGreeting, emotion, emotionsEnabled, idleFre
 
     const faceMeshesRef = useRef([]);
     const neckBonesRef = useRef([]);
+    const headBoneRef = useRef(null);
 
     useEffect(() => {
         if (!scene) return;
         const meshes = [];
         const necks = [];
+        headBoneRef.current = null;
         scene.traverse((child) => {
             if (child.isBone) {
                 const name = child.name.toLowerCase();
+                if (name === 'head') headBoneRef.current = child;
                 if (name.includes('eye')) {
                     if (name.includes('l')) eyeBones.current.left = child;
                     if (name.includes('r')) eyeBones.current.right = child;
@@ -228,13 +235,17 @@ function AvatarModel({ isSpeaking, isGreeting, emotion, emotionsEnabled, idleFre
         }
 
         if (gaze.state === 'Tracking') {
-            const head = scene.getObjectByName('Head') || scene.getObjectByName('head');
-            const headPos = new THREE.Vector3();
-            if (head) { head.getWorldPosition(headPos); headPos.y += 0.05; }
-            else { group.current.getWorldPosition(headPos); headPos.y += 1.7; }
-            const toCamera = state.camera.position.clone().sub(headPos).normalize();
-            gaze.tgtYaw = THREE.MathUtils.clamp(Math.atan2(toCamera.x, toCamera.z) * THREE.MathUtils.RAD2DEG, -35, 35);
-            const rawPitch = Math.atan2(-toCamera.y, Math.sqrt(toCamera.x ** 2 + toCamera.z ** 2)) * THREE.MathUtils.RAD2DEG;
+            const head = headBoneRef.current || scene.getObjectByName('Head') || scene.getObjectByName('head');
+            if (head) {
+                head.getWorldPosition(_headPos);
+                _headPos.y += 0.05;
+            } else if (group.current) {
+                group.current.getWorldPosition(_headPos);
+                _headPos.y += 1.7;
+            }
+            _toCamera.copy(state.camera.position).sub(_headPos).normalize();
+            gaze.tgtYaw = THREE.MathUtils.clamp(Math.atan2(_toCamera.x, _toCamera.z) * THREE.MathUtils.RAD2DEG, -35, 35);
+            const rawPitch = Math.atan2(-_toCamera.y, Math.sqrt(_toCamera.x ** 2 + _toCamera.z ** 2)) * THREE.MathUtils.RAD2DEG;
             gaze.tgtPitch = THREE.MathUtils.clamp(rawPitch + 12, -20, 35);
             gaze.tgtYaw += gaze.wanderYaw; gaze.tgtPitch += gaze.wanderPitch;
         } else if (gaze.state === 'Distracted') {
@@ -276,26 +287,30 @@ function AvatarModel({ isSpeaking, isGreeting, emotion, emotionsEnabled, idleFre
         const fy = gaze.curYaw;
         const fp = gaze.curPitch;
 
+        // Precompute gaze morph target weights
+        const lookInL = fy < 0 ? -fy / 35 : 0;
+        const lookOutL = fy > 0 ? fy / 35 : 0;
+        const lookInR = fy > 0 ? fy / 35 : 0;
+        const lookOutR = fy < 0 ? -fy / 35 : 0;
+        const lookUpL = fp < 0 ? -fp / 25 : 0;
+        const lookUpR = fp < 0 ? -fp / 25 : 0;
+        const lookDownL = fp > 0 ? fp / 35 : 0;
+        const lookDownR = fp > 0 ? fp / 35 : 0;
+
         faceMeshesRef.current.forEach(face => {
             const dict = face.morphTargetDictionary;
             const influences = face.morphTargetInfluences;
-            if (!influences) return;
+            if (!influences || !dict) return;
 
-            // --- Apply Gaze ---
-            const gazeMap = {
-                'eyeLookInLeft': fy < 0 ? Math.abs(fy) / 35 : 0,
-                'eyeLookOutLeft': fy > 0 ? Math.abs(fy) / 35 : 0,
-                'eyeLookInRight': fy > 0 ? Math.abs(fy) / 35 : 0,
-                'eyeLookOutRight': fy < 0 ? Math.abs(fy) / 35 : 0,
-                'eyeLookUpLeft': fp < 0 ? Math.abs(fp) / 25 : 0,
-                'eyeLookUpRight': fp < 0 ? Math.abs(fp) / 25 : 0,
-                'eyeLookDownLeft': fp > 0 ? Math.abs(fp) / 35 : 0,
-                'eyeLookDownRight': fp > 0 ? Math.abs(fp) / 35 : 0
-            };
-            Object.entries(gazeMap).forEach(([n, val]) => {
-                const idx = dict[n];
-                if (idx !== undefined) influences[idx] = THREE.MathUtils.lerp(influences[idx], val, 0.25);
-            });
+            // --- Apply Gaze Morph Targets (allocation-free) ---
+            if (dict.eyeLookInLeft !== undefined) influences[dict.eyeLookInLeft] = THREE.MathUtils.lerp(influences[dict.eyeLookInLeft], lookInL, 0.25);
+            if (dict.eyeLookOutLeft !== undefined) influences[dict.eyeLookOutLeft] = THREE.MathUtils.lerp(influences[dict.eyeLookOutLeft], lookOutL, 0.25);
+            if (dict.eyeLookInRight !== undefined) influences[dict.eyeLookInRight] = THREE.MathUtils.lerp(influences[dict.eyeLookInRight], lookInR, 0.25);
+            if (dict.eyeLookOutRight !== undefined) influences[dict.eyeLookOutRight] = THREE.MathUtils.lerp(influences[dict.eyeLookOutRight], lookOutR, 0.25);
+            if (dict.eyeLookUpLeft !== undefined) influences[dict.eyeLookUpLeft] = THREE.MathUtils.lerp(influences[dict.eyeLookUpLeft], lookUpL, 0.25);
+            if (dict.eyeLookUpRight !== undefined) influences[dict.eyeLookUpRight] = THREE.MathUtils.lerp(influences[dict.eyeLookUpRight], lookUpR, 0.25);
+            if (dict.eyeLookDownLeft !== undefined) influences[dict.eyeLookDownLeft] = THREE.MathUtils.lerp(influences[dict.eyeLookDownLeft], lookDownL, 0.25);
+            if (dict.eyeLookDownRight !== undefined) influences[dict.eyeLookDownRight] = THREE.MathUtils.lerp(influences[dict.eyeLookDownRight], lookDownR, 0.25);
 
             const isLikelyFace = face.name.toLowerCase().includes('head') ||
                                  face.name.toLowerCase().includes('face') ||
@@ -304,29 +319,30 @@ function AvatarModel({ isSpeaking, isGreeting, emotion, emotionsEnabled, idleFre
 
             // --- Lipsync: HeadAudio Neural + Audio Volume Fallback ---
             const targets = HeadAudioService.getTargetMorphs();
-            const hasTargets = Object.keys(targets).length > 0;
+            const hasTargets = targets && Object.keys(targets).length > 0;
 
             if (hasTargets) {
-                const targetKeys = new Set(Object.keys(targets));
-
                 // Применяем целевые веса с плавным переходом
-                for (const [morphName, targetWeight] of Object.entries(targets)) {
+                for (const morphName in targets) {
                     const idx = dict[morphName];
-                    if (idx === undefined) continue;
-                    influences[idx] = THREE.MathUtils.damp(
-                        influences[idx],
-                        Math.min(targetWeight, 1.0),
-                        25,
-                        delta
-                    );
+                    if (idx !== undefined) {
+                        influences[idx] = THREE.MathUtils.damp(
+                            influences[idx],
+                            Math.min(targets[morphName], 1.0),
+                            25,
+                            delta
+                        );
+                    }
                 }
 
                 // Гасим морфы, которых нет в текущих targets
-                for (const morphName of MOUTH_MORPHS) {
-                    if (targetKeys.has(morphName)) continue;
+                for (let m = 0; m < MOUTH_MORPHS.length; m++) {
+                    const morphName = MOUTH_MORPHS[m];
+                    if (targets[morphName] !== undefined) continue;
                     const idx = dict[morphName];
-                    if (idx === undefined) continue;
-                    influences[idx] = THREE.MathUtils.damp(influences[idx], 0, 25, delta);
+                    if (idx !== undefined) {
+                        influences[idx] = THREE.MathUtils.damp(influences[idx], 0, 25, delta);
+                    }
                 }
             } else if (isSpeaking && v > 0.02) {
                 // FALLBACK: живые движения губ по громкости аудио (volume-driven lipsync)

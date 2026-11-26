@@ -386,15 +386,26 @@ export class AudioService {
         if (this.sharedRafId) cancelAnimationFrame(this.sharedRafId);
     }
 
-    static async playTTS(audioUrl, onUpdateVolume, visemes = [], blendshapeGroups = []) {
+    static async playTTS(audioData, onUpdateVolume, visemes = [], blendshapeGroups = []) {
         AudioService.pendingRequests = (AudioService.pendingRequests || 0) + 1;
         AudioService.isPlaybackRunning = true;
         return new Promise(async (resolve, reject) => {
             try {
                 await this.unlockAudio();
                 await HeadAudioService.init(this.sharedCtx);
-                const response = await fetch(audioUrl);
-                const arrayBuffer = await response.arrayBuffer();
+                let arrayBuffer;
+                if (audioData instanceof ArrayBuffer) {
+                    arrayBuffer = audioData;
+                } else if (audioData?.buffer instanceof ArrayBuffer) {
+                    arrayBuffer = audioData.buffer;
+                } else if (audioData instanceof Blob) {
+                    arrayBuffer = await audioData.arrayBuffer();
+                } else if (typeof audioData === 'string') {
+                    const response = await fetch(audioData);
+                    arrayBuffer = await response.arrayBuffer();
+                } else {
+                    throw new Error('Unsupported audio data format');
+                }
                 const audioBuffer = await this.sharedCtx.decodeAudioData(arrayBuffer);
                 
                 this.decodedQueue.push({ 

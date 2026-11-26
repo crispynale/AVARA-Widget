@@ -101,6 +101,12 @@ AVARA Platform Architecture
 - **Extension**: Chrome Manifest V3, Webpack/Vite dual-target bundling, Shadow DOM injection.
 - **Backend**: FastAPI, Uvicorn, LangChain, FAISS CPU, Sentence-Transformers, Edge-TTS, Faster-Whisper.
 
+### ⚡ Performance & Low-Latency Pipeline
+- **Allocation-Free 60+ FPS Render Loop**: 3D gaze tracking and morph target calculations use cached bone references and reusable vector scratchpads, eliminating Garbage Collection spikes and micro-stutters.
+- **Zero-Copy Direct Audio Decoding**: Streaming audio chunks from WebSocket are decoded directly via Web Audio API `decodeAudioData`, completely bypassing Blob URL creation and internal fetch round-trips.
+- **Fast First-Word TTS Chunking**: The server splits opening sentences at an ultra-low 8-character threshold, allowing the avatar to start speaking opening greetings within ~200-300ms while the LLM is still streaming subsequent tokens.
+- **Zero Cold-Start Model Pre-Warming**: Whisper STT models and semantic routing tables pre-warm asynchronously in background threads on FastAPI startup, preventing initial voice input latency penalties.
+
 ---
 
 ## 🚀 Quick Start

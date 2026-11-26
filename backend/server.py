@@ -106,6 +106,30 @@ def unload_whisper():
         import gc
         gc.collect()
 
+@app.on_event("startup")
+async def on_startup_prewarm():
+    """
+    Pre-warms the default Whisper STT model and semantic router in a background thread
+    so the first user interaction has zero cold-start delay.
+    """
+    def _warmup():
+        try:
+            logger.info("[Prewarm] Warming up default Whisper STT model...")
+            get_whisper_model("base")
+            logger.info("[Prewarm] Whisper STT model ready.")
+        except Exception as e:
+            logger.warning(f"[Prewarm] Whisper warmup skipped: {e}")
+
+        try:
+            logger.info("[Prewarm] Initializing intent router...")
+            from intent_router import intent_router
+            _ = getattr(intent_router, 'routes', None)
+            logger.info("[Prewarm] Intent router ready.")
+        except Exception as e:
+            logger.warning(f"[Prewarm] Intent router warmup skipped: {e}")
+
+    asyncio.create_task(asyncio.to_thread(_warmup))
+
 @app.get("/status")
 async def read_status():
     return {"status": "ok", "message": "Backend is running"}
@@ -790,9 +814,9 @@ async def websocket_endpoint(websocket: WebSocket):
                     if len(parts) > 2:
                         to_speak_candidate = (parts[0] + parts[1]).strip()
                         # Smart chunking threshold:
-                        # Chunk 0: fast start (>= 20 chars) so avatar speaks immediately
-                        # Subsequent chunks: accumulate at least 65 chars to avoid redundant WebSocket handshakes
-                        min_len = 20 if chunks_spoken_count == 0 else 65
+                        # Chunk 0: ultra-fast start (>= 8 chars) so avatar speaks opening greetings immediately
+                        # Subsequent chunks: accumulate at least 55 chars to balance smooth speech and WebSocket efficiency
+                        min_len = 8 if chunks_spoken_count == 0 else 55
                         if len(to_speak_candidate) >= min_len or not parts[2].strip():
                             to_speak_raw = (parts[0] + parts[1])
                             remainder_raw = "".join(parts[2:])

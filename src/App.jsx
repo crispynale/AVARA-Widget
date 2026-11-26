@@ -340,15 +340,13 @@ export default function App({ isExtension = isExtensionEnvironment }) {
       (nextEmotion) => { setEmotion(nextEmotion || 'neutral'); window.setTimeout(() => setEmotion('neutral'), 2200); },
       async (audioBlob, visemes = [], blendshapeGroups = []) => {
         if (!audioEnabledRef.current) return;
-        const url = URL.createObjectURL(audioBlob);
         setIsSpeaking(true);
         setStatus('speaking');
         try {
-          await AudioService.playTTS(url, () => {}, visemes, blendshapeGroups);
+          await AudioService.playTTS(audioBlob, () => {}, visemes, blendshapeGroups);
         } catch {
           /* Text replies remain usable if audio decoding fails. */
         } finally {
-          URL.revokeObjectURL(url);
           if (!AudioService.isPlaying()) {
             setIsSpeaking(false);
             setStatus('idle');
