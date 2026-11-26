@@ -1,274 +1,221 @@
-# Nika - Embedded AI Avatar Widget
-
-This project puts the existing AVARA AI avatar on top of the supplied saved web page as a compact, collapsible chat widget. The original FastAPI backend, WebSocket protocol, 3D Nika model, voice recognition, TTS, and lip-sync logic are retained.
-
-## Quick Start
-
-Run [run_app.bat](run_app.bat) from this directory. It starts the backend on port `8080` and the Vite frontend at `https://localhost:5173`.
-
-The project requires Python 3.11+ and Node.js 18+. The private `backend/.env`, `backend/config.json`, and certificates are intentionally ignored by Git.
-
-The host page is served from `public/host-page/index.html` in an iframe so its styles and scripts remain isolated from the widget.
-
----
-
-[![Python Version](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
-[![Node Version](https://img.shields.io/badge/node-18%2B-green.svg)](https://nodejs.org/)
-[![Live Demo](https://img.shields.io/badge/demo-avara--ten.vercel.app-brightgreen)](https://avara-ten.vercel.app)
-[![License: Proprietary](https://img.shields.io/badge/License-Proprietary-red.svg)](#)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#)
+# AVARA — 3D AI Avatar Embedded Widget & Chrome Extension
 
 <p align="center">
-  <img src="public/assets/screenshot_avara.png" width="100%" alt="AVARA Platform Screenshot" style="border-radius: 8px"/>
+  <img src="public/promo.png" width="100%" alt="AVARA Widget Showcase" style="border-radius: 12px; box-shadow: 0 12px 36px rgba(0,0,0,0.3);"/>
+</p>
+
+<p align="center">
+  <strong>Next-Generation Conversational 3D AI Assistant for Web & Browser Extension</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/crispynale/AVARA-Widget"><img src="https://img.shields.io/badge/GitHub-Repository-blue?logo=github" alt="Repo"/></a>
+  <img src="https://img.shields.io/badge/Manifest-V3-success?logo=googlechrome" alt="Manifest V3"/>
+  <img src="https://img.shields.io/badge/React-18-61dafb?logo=react" alt="React 18"/>
+  <img src="https://img.shields.io/badge/Three.js-R3F-black?logo=three.js" alt="Three.js"/>
+  <img src="https://img.shields.io/badge/FastAPI-Python_3.11+-009688?logo=fastapi" alt="FastAPI"/>
+  <img src="https://img.shields.io/badge/License-Proprietary-red" alt="License"/>
 </p>
 
 ---
 
 ## 🌟 Overview
 
-**AVARA** is a state-of-the-art AI Avatar Platform designed for interactive kiosks, educational assistants, and corporate concierges. It features a high-fidelity 3D avatar (Nika) capable of real-time voice interaction, semantic document retrieval (RAG), and a customizable widget-based interface.
+**AVARA Widget** is a compact, interactive 3D AI avatar assistant designed to seamlessly embed into any website or run as a **Chrome Extension (Manifest V3)** across the entire web.
 
-The platform is built to be **Cloud-Ready** (Azure/OpenAI) but also **Local-First**, supporting fully offline execution via Ollama and Faster-Whisper.
-
----
-
-## ✨ Key Features
-
-### 🎙️ Advanced Voice Input (Telegram-style)
-- **Push-to-Talk (PTT):** Hold the mic button to record, release to send. 
-- **Gesture Control:** 
-  - **Swipe UP:** Cancel current recording.
-  - **Swipe RIGHT:** Lock into **Continuous VAD Mode** (stays active and listens automatically).
-- **Auto-Interrupt:** Avatar automatically stops speaking if you start talking (configurable).
-
-### 👁️ Vision — Image Input
-- **Photo Attachment:** Attach any image directly to a chat message via the 📎 button or by dragging and dropping onto the chat.
-- **Multimodal Queries:** Ask the avatar questions about the image ("What's in this photo?", "Explain this diagram") — powered by GPT-4o Vision or compatible multimodal models.
-- **Preview & Clear:** Attached image is shown as a thumbnail in the input area before sending; can be removed with a single click.
-- **Supported Formats:** JPG, PNG, WEBP, GIF — any standard browser-readable image.
-
-### 👄 Dual-Mode LipSync
-- **Azure BlendShapes (Online):** 55 ARKit blendshapes at 60fps for maximum expressiveness. Used automatically with Azure TTS.
-- **OVR Visemes (Offline):** Real-time audio frequency analysis via `wawa-lipsync`. Works with Edge TTS, ElevenLabs, and local audio.
-
-### 🧠 Intelligent Brain & RAG
-- **Gemma 4 Support:** Optimized prompt architecture for local Gemma models via Ollama.
-- **Smart Routing:** Uses **Semantic Router** (`intent_router.py`) to automatically detect when a query requires a Knowledge Base (RAG) search.
-- **Docling Integration:** Intelligent PDF/Doc parsing with table preservation and semantic chunking.
-- **Context Awareness:** Injected real-time system clock (date/time) for temporal queries.
-
-### 🧭 Onboarding & UX
-- **Onboarding Tour:** A 4-step spotlight tour (Welcome Modal + Spotlight) for first-time visitors (RU/EN/KZ).
-- **Widget System:** Draggable, resizable components (Clock, Notes, Icebreakers, Chat).
-- **Widget Scaling:** Global UI scale adjustment (70% - 140%) to fit any screen resolution.
-- **Icebreakers Deck System:** Built-in scenarios (Hospital, Bank, Airport, Public Services) and support for custom card decks.
+Powered by **Three.js / React Three Fiber**, real-time WebSocket communication, synchronized lip-sync, and a FastAPI backend with RAG (Knowledge Base) and Web Search capabilities, AVARA delivers an engaging conversational experience without disturbing the host page layout.
 
 ---
 
-## 🛠️ Tech Stack
+## ✨ Key Capabilities
 
-### Frontend
-- **Framework:** React 18 (Vite 6)
-- **3D Engine:** Three.js / React Three Fiber (R3F)
-- **Animation:** Framer Motion 12, Lottie-react
-- **Styling:** TailwindCSS 4, Ant Design 5
-- **Physics:** Matter.js
-- **LipSync:** `wawa-lipsync ^0.0.2` (Offline OVR viseme analysis)
+### 🌐 Dual Deployment Targets
+1. **Standalone Embed Mode (`http://127.0.0.1:5173`)**:
+   - Embeds seamlessly into any website via an isolated iframe or host container.
+   - Includes a full offline clone of the official AVARA website (`public/host-page/index.html`) as the default background host.
+2. **Google Chrome Extension (Manifest V3)**:
+   - Injects directly into **any webpage** via an isolated **Shadow DOM** (`dist-extension`).
+   - Absolute style isolation: host website styles never bleed into the widget, and the widget never breaks the host page layout.
+   - Synchronized state across tabs via `chrome.runtime` background service worker.
 
-### Backend
-- **Framework:** FastAPI (Python 3.11+)
-- **Routing:** `semantic-router` (Intent detection)
-- **RAG:** `docling`, `langchain-docling`, `faiss-cpu`, `sentence-transformers`
-- **AI Engine:** `ollama`, `openai`, `faster-whisper`
-- **TTS:** `azure-cognitiveservices-speech`, `edge-tts`, `elevenlabs`
+### 🎭 High-Fidelity 3D Avatar (Nika)
+- **WebGL 2.0 Real-Time Rendering**: Photorealistic lighting (HDRI environment), skin shader, and responsive camera viewport.
+- **Natural Idle & Breathing Animations**: Organic eye blinks, subtle head turns, and reactive emotions (*happy*, *sad*, *neutral*).
+- **Dual Lip-Sync Engine**:
+  - **OVR Visemes**: Real-time spectral audio analysis via `wawa-lipsync` for Edge-TTS and ElevenLabs.
+  - **ARKit BlendShapes**: 52+ facial blendshapes synchronized at 60 FPS for maximum realism.
+- **Zero T-Pose / Warm WebGL Context**: The WebGL scene and 3D skeleton remain preserved in memory when minimized. Unminimizing is instantaneous with zero reload latency or T-pose glitching.
 
----
+### 📐 Ergonomic & Adaptive Widget UI
+- **Floating Branded Launcher**: Sleek circular launcher with AVARA logo, breathing glow, and hover levitation in the bottom-right corner.
+- **Collapsible Chat Overlay**: Collapse the transcript with a single tap to view the full 3D avatar viewport, or expand it for reading conversations.
+- **3 Responsive Sizes**: `Small`, `Medium`, and `Large`, with automatic height capping to always fit comfortably on the screen.
+- **Dynamic Zoom Counter-Scaling (Ctrl+ / Ctrl-)**:
+  - Dynamically calculates viewport DPI and applies CSS counter-scaling (`zoom = 1 / zoomFactor`).
+  - The widget never blows up or disappears when the user changes browser zoom or uses high-DPI scaling.
+- **Text-Only Mode (`showAvatar: false`)**: One toggle converts the assistant into an ultra-compact text-only chat window.
+- **Physics Clear Animation**: Clearing chat simulates physical falling bubbles using 2D physics before resetting.
 
-## ⚙️ System Requirements
-
-| Component | Minimum | Recommended |
-|-----------|---------|-------------|
-| RAM | 4 GB | 8 GB (16 GB with local LLM) |
-| CPU | Any modern x64 | — |
-| GPU/VRAM | Not required | 8 GB+ for local Gemma4 |
-| Browser | Chrome 90+, Edge 90+ | Chrome (WebGL 2.0 required) |
-| OS | Windows 10+, Ubuntu 20.04+, macOS 12+ | — |
-| Internet | Required for Azure cloud mode | Optional for local-only mode |
-
----
-
-## 📋 Prerequisites
-
-- **Node.js:** v18.0 or higher
-- **Python:** v3.11 or higher
-- **FFmpeg:** Required for audio decoding (STT).
-- **Ollama:** Recommended for local LLM (gemma4:e2b).
-- **Git LFS:** Required for downloading 3D models (.glb).
+### 🧠 Intelligent Conversational AI Backend
+- **Real-Time Streaming**: Token-by-token text streaming over WebSockets (`/ws/chat`).
+- **Push-to-Talk (PTT) Voice Input**: Hold-to-record voice input with animated audio level bars.
+- **Speech-to-Text (STT)**: Fast voice transcription using Faster-Whisper / OpenAI Whisper.
+- **Knowledge Base (RAG)**: Semantic vector retrieval with FAISS and citation badges (`doc:DocumentName`).
+- **Live Web Search**: Automatic web verification with interactive external link chips.
 
 ---
 
-## 🚀 Installation
+## 🛠️ Architecture & Tech Stack
 
-### 1. Clone & LFS
-```bash
-git lfs install
-git clone https://github.com/crispynale/avara-ai-platform.git
-cd avara-ai-platform
-git lfs pull
+```
+AVARA Platform Architecture
+┌─────────────────────────────────────────────────────────────┐
+│                      Client Layers                          │
+│                                                             │
+│  [ Chrome Extension (Manifest V3) ]    [ Standalone Web ]   │
+│         Shadow DOM Host                Host Page (Iframe)   │
+│                 │                               │           │
+│                 └──────────────┬────────────────┘           │
+│                                │                            │
+│                  ┌─────────────▼────────────┐               │
+│                  │  React 18 + Vite 6 App   │               │
+│                  │  - R3F / Three.js 3D     │               │
+│                  │  - Dynamic Zoom Engine   │               │
+│                  │  - Glassmorphic UI       │               │
+│                  └─────────────┬────────────┘               │
+└────────────────────────────────┼────────────────────────────┘
+                                 │ WebSocket / HTTP
+┌────────────────────────────────▼────────────────────────────┐
+│                    FastAPI AI Backend                       │
+│  - WebSocket Server (/ws/chat)                              │
+│  - Whisper STT (/stt)                                       │
+│  - LLM Orchestrator (OpenAI / Azure / Ollama)               │
+│  - TTS & Viseme Engine (Edge-TTS / Azure / ElevenLabs)      │
+│  - RAG Manager (FAISS Vector Store + Intent Router)         │
+└─────────────────────────────────────────────────────────────┘
 ```
 
-### 2. Backend Setup
-```bash
-cd backend
-python -m venv venv
-# Activate venv (Windows: venv\Scripts\activate | Linux: source venv/bin/activate)
-pip install -r requirements.txt
-```
-
-### 3. Frontend Setup
-```bash
-cd ..
-npm install --legacy-peer-deps
-```
+### Technology Breakdown
+- **Frontend**: React 18, Vite 6, Three.js, `@react-three/fiber`, `@react-three/drei`, Lucide Icons, Ant Design.
+- **Audio & Lip-Sync**: Web Audio API, `wawa-lipsync`, Silero VAD (ONNX Runtime Web).
+- **Extension**: Chrome Manifest V3, Webpack/Vite dual-target bundling, Shadow DOM injection.
+- **Backend**: FastAPI, Uvicorn, LangChain, FAISS CPU, Sentence-Transformers, Edge-TTS, Faster-Whisper.
 
 ---
 
-## 🏃 Running the Application
+## 🚀 Quick Start
 
-### Windows (Recommended)
-```bash
-./run_app.bat
-```
-The launcher prompts you to choose a mode:
+### Prerequisites
+- **Node.js**: v18.0 or higher
+- **Python**: v3.11 or higher
+- **Git** with Git LFS support
 
-| Mode | Command | Best for |
-|------|---------|----------|
-| **[1] Development** | `npm run dev` | Local coding with hot-reload |
-| **[2] Network** | `vite build` + `vite preview` | Fast WiFi access (<2 sec load) |
+### 1. Clone the Repository
+```bash
+git clone https://github.com/crispynale/AVARA-Widget.git
+cd AVARA-Widget
+```
 
-- **Development mode** starts the Vite dev server on `https://localhost:5173`. Changes to source files appear instantly (hot-reload), but loading over WiFi is slower (~20 s) due to unbundled ESM modules.
-- **Network mode** automatically detects whether source files have changed since the last build. If unchanged, it skips the build step and launches in seconds. If code was modified, it rebuilds first. The preview server is accessible from any device on your local network at `https://<YOUR_IP>:5173`.
+### 2. Configure Backend Credentials
+Create `backend/.env` based on `backend/.env.example`:
+```env
+OPENAI_API_KEY=your_openai_api_key_here
+# Optional Azure / ElevenLabs keys can be configured here
+```
 
-### Manual
-**Terminal 1 — Backend:**
-```bash
-cd backend && python server.py
+### 3. Launch via Windows Batch (All-in-One)
+Double-click or run:
+```bat
+run_app.bat
 ```
-**Terminal 2 — Frontend (Dev):**
-```bash
-npm run dev
-```
-**Terminal 2 — Frontend (Network/Production):**
-```bash
-npm run network
-```
-Access at `https://localhost:5173`
+`run_app.bat` automatically:
+- Creates and configures Python `.venv`
+- Installs backend and frontend dependencies if absent
+- Generates local SSL certificates if needed
+- Launches the FastAPI backend (`http://localhost:8080`)
+- Starts the Vite frontend (`https://localhost:5173`)
 
 ---
 
-## ⚙️ Configuration
+## 🧩 Building the Chrome Extension
 
-Create a `.env` file in `backend/` based on `.env.example`:
+To build the ready-to-load Chrome Extension:
 
-| Variable | Description | Default / Source |
-|----------|-------------|------------------|
-| `AZURE_OPENAI_KEY` | Azure OpenAI API Key | Azure Portal → Keys and Endpoint |
-| `AZURE_OPENAI_ENDPOINT` | Azure OpenAI Resource URL | Azure Portal → Keys and Endpoint |
-| `AZURE_SPEECH_KEY` | Azure Speech API Key | Azure Portal → Keys and Endpoint |
-| `AZURE_SPEECH_REGION` | Azure region (e.g. `eastus`) | Azure Portal → Overview |
-| `AZURE_SEARCH_KEY` | Azure AI Search Admin Key | Azure Portal → Keys |
-| `AZURE_SEARCH_ENDPOINT` | Azure AI Search URL | Azure Portal → Overview |
-| `OPENAI_API_KEY` | Standard OpenAI API Key | platform.openai.com |
-| `ELEVENLABS_API_KEY` | ElevenLabs API Key | elevenlabs.io Profile |
-| `SSL_KEY_PATH` | Path to SSL private key | `key.pem` |
-| `SSL_CERT_PATH` | Path to SSL certificate | `cert.pem` |
+```bash
+npm run build:extension
+```
 
-> All Azure credentials are optional — the system runs fully in local mode (Faster-Whisper + Ollama) without any cloud keys.
+This compiles all React components, Three.js shaders, CSS, and background service workers into the `dist-extension/` directory.
+
+### Loading into Google Chrome:
+1. Open Chrome and navigate to `chrome://extensions/`.
+2. Enable **Developer mode** (toggle in the top-right corner).
+3. Click **Load unpacked** (*Загрузить распакованное расширение*).
+4. Select the `dist-extension` folder inside this project.
+5. The AVARA assistant will now appear on every webpage you visit!
 
 ---
 
-## 🤖 Local LLM (Ollama)
+## ⚙️ Settings & Configuration
 
-For the best experience without cloud keys, use **Gemma 4**.
-1. Install [Ollama](https://ollama.ai).
-2. Pull the recommended model:
-```bash
-ollama pull gemma4:e2b
-```
-AVARA automatically detects Ollama and enables `think=False` mode for Gemma models to ensure brief, human-like responses.
+Click the **⚙️ Settings** icon in the widget top bar to customize:
+
+| Category | Available Options | Description |
+|----------|-------------------|-------------|
+| **General** | Widget Size (`Small`, `Medium`, `Large`), 3D Avatar Toggle | Adjusts scale, height, and enables/disables the 3D canvas |
+| **AI Model** | Model selection, Temperature slider | Configure LLM parameters and response creativity |
+| **Voice & Speech** | Voice Mode (`PTT` / `VAD`), TTS Engine (`Edge-TTS`, `Azure`, `ElevenLabs`), STT Model | Audio input/output pipeline settings |
+| **Avatar** | Lip-sync mode (`OVR`, `Azure`), Idle frequency, Emotion tags | Tweak animation responsiveness and facial expressions |
+| **Background** | Reception, Hospital, Blurred lights, Custom URL | Switch the 3D studio backdrop behind Nika |
 
 ---
 
 ## 📂 Project Structure
 
 ```
-avara-ai-platform/
-├── backend/                  # FastAPI Server & AI Logic
-│   ├── data/                 # RAG Documents (.pdf, .txt, .md)
-│   ├── intent_router.py      # Semantic Routing (RAG vs LLM)
-│   ├── rag_manager.py        # Docling-powered RAG pipeline
-│   ├── tts_engine.py         # Multi-provider TTS (Azure/Edge/11Labs)
-│   └── app_logic.py          # Core AI Orchestration
-├── src/                      # React Frontend
-│   ├── components/
-│   │   ├── OnboardingTour.jsx # Spotlight Tour
-│   │   ├── WidgetLayer.jsx    # Draggable Widget System
-│   │   └── Avatar.jsx         # 3D Avatar Rendering
-│   └── services/
-│       ├── audio.js           # PTT/VAD & Waveform logic
-│       └── WawaLipsyncService.js # OVR Lipsync Engine
-└── run_app.bat               # Windows Quick-Launch
+AVARA-Widget/
+├── backend/                  # FastAPI Backend Server
+│   ├── config/               # Domain config & loaders
+│   ├── data/                 # RAG documents (Markdown, templates)
+│   ├── functions/            # Tool registry & vector store helpers
+│   ├── app_logic.py          # AI conversational orchestration
+│   ├── intent_router.py      # Semantic query intent router
+│   ├── rag_manager.py        # FAISS document retrieval
+│   ├── server.py             # FastAPI entry point & WebSocket handler
+│   ├── tts_engine.py         # Multi-provider TTS & viseme generator
+│   └── requirements.txt      # Python dependencies
+├── extension/                # Extension Manifest & assets
+│   └── manifest.json         # Chrome MV3 definition
+├── public/                   # Static assets & 3D models
+│   ├── assets/               # 3D avatar (Nika.glb), logos, thumbnails
+│   ├── backgrounds/          # 3D stage backdrop textures
+│   ├── hdri/                 # Lighting environment maps (.hdr)
+│   ├── host-page/            # Local AVARA host website for iframe embed
+│   ├── vad/                  # Silero VAD & ONNX WebAssembly bundles
+│   └── promo.png             # Official showcase promo image
+├── src/                      # React Frontend Source
+│   ├── components/           # Avatar Canvas, Settings, Chat, Overlays
+│   ├── services/             # Audio, Lip-sync, WebSocket backend client
+│   ├── App.jsx               # Root widget application
+│   ├── contentScript.jsx     # Chrome Extension Shadow DOM injector
+│   ├── background.js         # Chrome MV3 background service worker
+│   └── index.css             # Glassmorphic styles & zoom compensation
+├── run_app.bat               # Windows quick-launch script
+├── vite.config.js            # Standalone Vite config
+└── vite.config.extension.js  # Extension build pipeline config
 ```
 
 ---
 
-## 📚 Knowledge Base (RAG)
+## 🔒 Security & Privacy
 
-To add your own data to Nika's knowledge base:
-1. Place your `.pdf`, `.txt`, or `.md` files in the `backend/data/` folder.
-2. Restart the backend server.
-3. The RAG system will automatically index the documents using **Docling** for semantic structure analysis.
-
-> **Note:** On the first run, the system automatically determines when a query requires RAG via the `intent_router`.
+- All API keys and sensitive environment files (`.env`, `config.json`, `*.pem`, `*.key`) are strictly ignored via `.gitignore` and never committed to version control.
+- In extension mode, microphone access is only requested upon explicit user interaction (holding the mic button).
+- Audio recordings are processed in memory and never stored permanently on the server.
 
 ---
 
-## 🎨 Avatar Configuration
+## 📜 License & Author
 
-Avatars are defined in `public/assets/avatars.json`:
-
-```json
-{
-  "id": "nika",
-  "name": "Nika",
-  "modelPath": "/assets/Nika.glb",
-  "thumbnailPath": "/assets/Nika.jpg",
-  "idleAnimationKeyword": "idle",
-  "talkAnimationKeyword": "speak"
-}
-```
-
-Multiple avatars can be added to the array and selected from the Settings panel at runtime.
-
----
-
-## ❓ Troubleshooting
-
-- **Docling Models:** On the first run with PDF files, Docling will download ~500MB of models (OCR/Structure). Ensure you have internet access.
-- **Intent Router Init:** If the backend fails on first request with `Index not ready`, simply restart the backend server; it will re-initialize the semantic index.
-- **OVR LipSync:** Requires a user interaction (click anywhere) to activate the Web Audio Context in the browser.
-- **FFmpeg Error:** Ensure FFmpeg is in your system PATH. Test with `ffmpeg -version`.
-- **HDR lighting fails to load (avatar invisible):** The 3D scene requires `potsdamer_platz_1k.hdr`. If the app crashes with `Failed to fetch` on first launch, download it manually (VPN may be required) and place at `public/hdri/potsdamer_platz_1k.hdr`.
-- **Port 8000 already in use:** Another backend instance is running. Find and kill it:
-```powershell
-  netstat -ano | findstr :8000
-  taskkill /F /PID <PID>
-```
-
----
-
-## 📜 License
-
-© 2026 Tagir Suleimanov. Proprietary software.
-All rights reserved. Unauthorized commercial use is prohibited.
-Contact: tagirsuleimanov30@gmail.com
+© 2026 **Tagir Suleimanov** ([@crispynale](https://github.com/crispynale)). All rights reserved.  
+Contact: `tagirsuleimanov30@gmail.com`
