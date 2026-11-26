@@ -1,0 +1,9 @@
+# Treat all files in public as vendored/documentation so they don't skew language stats
+public/**/* linguist-vendored
+backend/data/**/* linguist-vendored
+
+# Ensure .jsx files are counted correctly
+*.jsx linguist-detectable=true
+
+# Mark backend as primary Python code
+backend/*.py linguist-detectable=true

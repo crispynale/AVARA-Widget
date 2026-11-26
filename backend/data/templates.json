@@ -1,0 +1,396 @@
+{
+  "kiosk": {
+    "id": "kiosk",
+    "name": "Киоск (Вертикальный)",
+    "widgets": {
+      "chat-1": {
+        "type": "chat",
+        "x": 20,
+        "y": 20,
+        "w": 435,
+        "h": 600,
+        "active": true,
+        "z": 107
+      },
+      "weather-1": {
+        "type": "weather",
+        "x": 960,
+        "y": 20,
+        "w": 300,
+        "h": 200,
+        "active": true,
+        "z": 114
+      },
+      "clock-1": {
+        "type": "clock",
+        "x": 960,
+        "y": 240,
+        "w": 300,
+        "h": 150,
+        "active": true,
+        "z": 112
+      },
+      "links-1": {
+        "type": "links",
+        "x": 20,
+        "y": 540,
+        "w": 720,
+        "h": 180,
+        "active": false,
+        "z": 109
+      },
+      "kd4lubd": {
+        "type": "icebreakers",
+        "x": 960,
+        "y": 400,
+        "w": 420,
+        "h": 260,
+        "z": 106,
+        "active": true,
+        "transparent": true
+      }
+    },
+    "order": [
+      "chat",
+      "weather",
+      "clock",
+      "links",
+      "notes",
+      "todo",
+      "icebreakers",
+      "gallery"
+    ],
+    "uiScale": 1,
+    "isBase": false
+  },
+  "pc": {
+    "id": "pc",
+    "name": "Desktop (Standard)",
+    "widgets": {
+      "chat-1": {
+        "type": "chat",
+        "x": 40,
+        "y": 20,
+        "w": 482.10526315789474,
+        "h": 317.89473684210526,
+        "active": true,
+        "transparent": true,
+        "z": 116
+      },
+      "clock-1": {
+        "type": "clock",
+        "x": 1040,
+        "y": 60,
+        "w": 250,
+        "h": 140,
+        "active": true,
+        "z": 119
+      },
+      "weather-1": {
+        "type": "weather",
+        "x": 1040,
+        "y": 220,
+        "w": 291,
+        "h": 179,
+        "active": true,
+        "z": 163
+      },
+      "icebreakers-1": {
+        "type": "icebreakers",
+        "x": 60,
+        "y": 340,
+        "w": 455.7894736842105,
+        "h": 275.7894736842105,
+        "active": true,
+        "z": 115,
+        "transparent": true
+      },
+      "2b88iz9": {
+        "type": "gallery",
+        "x": 1040,
+        "y": 400,
+        "w": 320,
+        "h": 240,
+        "z": 117,
+        "active": true,
+        "transparent": true
+      },
+      "notes-0tqqqtr": {
+        "type": "notes",
+        "x": 420,
+        "y": 220,
+        "w": 280,
+        "h": 240,
+        "active": false
+      },
+      "todo-427bo36": {
+        "type": "todo",
+        "x": 720,
+        "y": 60,
+        "w": 300,
+        "h": 280,
+        "active": false
+      },
+      "currency-ht8l9rn": {
+        "type": "currency",
+        "x": 720,
+        "y": 150,
+        "w": 300,
+        "h": 180,
+        "active": false
+      },
+      "links-l27iqau": {
+        "type": "links",
+        "x": 420,
+        "y": 480,
+        "w": 280,
+        "h": 160,
+        "active": false
+      }
+    },
+    "order": [
+      "chat",
+      "clock",
+      "weather",
+      "icebreakers",
+      "notes",
+      "todo",
+      "links",
+      "gallery",
+      "currency"
+    ],
+    "uiScale": 0.95,
+    "isBase": false
+  },
+  "phone": {
+    "id": "phone",
+    "name": "Mobile (Compact)",
+    "widgets": {
+      "chat-1": {
+        "type": "chat",
+        "x": 11.428571428571429,
+        "y": 720,
+        "w": 534.2857142857143,
+        "h": 274.2857142857143,
+        "active": true,
+        "transparent": true,
+        "z": 105
+      },
+      "clock-1": {
+        "type": "clock",
+        "x": 8,
+        "y": 60,
+        "w": 200,
+        "h": 146,
+        "active": false,
+        "z": 126
+      },
+      "k477uhi": {
+        "type": "icebreakers",
+        "x": 260,
+        "y": 500,
+        "w": 285.7142857142857,
+        "h": 237.14285714285717,
+        "z": 110,
+        "active": true,
+        "transparent": true
+      },
+      "01uo8nt": {
+        "type": "gallery",
+        "x": 20,
+        "y": 500,
+        "w": 200,
+        "h": 236,
+        "z": 108,
+        "active": true,
+        "transparent": true
+      },
+      "notes-1pnic7g": {
+        "type": "notes",
+        "x": 265.7142857142857,
+        "y": 220,
+        "w": 280,
+        "h": 240,
+        "active": false
+      },
+      "todo-o62qm46": {
+        "type": "todo",
+        "x": 245.71428571428572,
+        "y": 60,
+        "w": 300,
+        "h": 280,
+        "active": false
+      },
+      "weather-ep2qczl": {
+        "type": "weather",
+        "x": 265.7142857142857,
+        "y": 360,
+        "w": 280,
+        "h": 200,
+        "active": false
+      },
+      "currency-qfos8r2": {
+        "type": "currency",
+        "x": 245.71428571428572,
+        "y": 150,
+        "w": 300,
+        "h": 180,
+        "active": false
+      },
+      "links-bge5rst": {
+        "type": "links",
+        "x": 265.7142857142857,
+        "y": 480,
+        "w": 280,
+        "h": 160,
+        "active": false
+      }
+    },
+    "order": [
+      "chat",
+      "clock",
+      "weather",
+      "icebreakers",
+      "notes",
+      "todo",
+      "links",
+      "gallery",
+      "currency"
+    ],
+    "uiScale": 0.7,
+    "isBase": false
+  },
+  "lxojxx2": {
+    "id": "lxojxx2",
+    "name": "Phone Horizontal",
+    "widgets": {
+      "chat-1": {
+        "type": "chat",
+        "x": 20,
+        "y": 20,
+        "w": 368.5714285714286,
+        "h": 227.14285714285717,
+        "active": true,
+        "transparent": true,
+        "z": 153
+      },
+      "clock-1": {
+        "type": "clock",
+        "x": 820,
+        "y": 60,
+        "w": 200,
+        "h": 120,
+        "active": true,
+        "z": 141
+      },
+      "weather-1": {
+        "type": "weather",
+        "x": 820,
+        "y": 240,
+        "w": 200,
+        "h": 134,
+        "active": true,
+        "z": 140
+      },
+      "icebreakers-1": {
+        "type": "icebreakers",
+        "x": 40,
+        "y": 240,
+        "w": 345.7142857142857,
+        "h": 220,
+        "active": true,
+        "z": 164,
+        "transparent": true
+      },
+      "2b88iz9": {
+        "type": "gallery",
+        "x": 320,
+        "y": 40,
+        "w": 267.14285714285717,
+        "h": 180,
+        "z": 149,
+        "active": false,
+        "transparent": true
+      }
+    },
+    "order": [
+      "chat",
+      "clock",
+      "weather",
+      "icebreakers",
+      "notes",
+      "todo",
+      "links",
+      "gallery"
+    ],
+    "uiScale": 0.7,
+    "isBase": false
+  },
+  "c0tzawp": {
+    "id": "c0tzawp",
+    "name": "Ipad",
+    "widgets": {
+      "chat-1": {
+        "type": "chat",
+        "x": 40,
+        "y": 250.28571428571433,
+        "w": 536,
+        "h": 274,
+        "active": true,
+        "transparent": true,
+        "z": 200
+      },
+      "clock-1": {
+        "type": "clock",
+        "x": 607.8571428571429,
+        "y": 380.2857142857143,
+        "w": 200,
+        "h": 144,
+        "active": false,
+        "z": 158
+      },
+      "k477uhi": {
+        "type": "icebreakers",
+        "x": 0,
+        "y": 82.28571428571432,
+        "w": 573,
+        "h": 442,
+        "z": 196,
+        "active": true,
+        "transparent": true
+      },
+      "01uo8nt": {
+        "type": "gallery",
+        "x": 376.8571428571429,
+        "y": 201.2857142857143,
+        "w": 431,
+        "h": 323,
+        "z": 192,
+        "active": true,
+        "transparent": true
+      },
+      "016vmc9": {
+        "type": "weather",
+        "x": 475.85714285714295,
+        "y": 324.28571428571433,
+        "w": 332,
+        "h": 200,
+        "z": 202,
+        "active": true,
+        "transparent": false
+      }
+    },
+    "order": [
+      "chat",
+      "clock",
+      "weather",
+      "icebreakers",
+      "notes",
+      "todo",
+      "links",
+      "gallery"
+    ],
+    "uiScale": 1.15,
+    "isBase": false
+  }
+}

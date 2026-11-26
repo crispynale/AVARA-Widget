@@ -1,0 +1,60 @@
+domain_name: "hospital"
+
+# Ключевые слова для intent_router (RAG_KEYWORDS)
+# Меняются при смене домена — не трогать код
+rag_keywords:
+  - "врач"
+  - "доктор"  
+  - "кабинет"
+  - "расписание"
+  - "записаться"
+  - "специалист"
+  - "прием"
+  - "приём"
+  - "рентген"
+  - "терапевт"
+  - "хирург"
+  - "отдел"
+  - "часы"
+  - "работает"
+  - "қабылдау"
+  - "дәрігер"
+  - "кесте"
+
+# Chitchat фразы (универсальные — не трогать при смене домена)
+chitchat_exact:
+  - "привет"
+  - "пока"
+  - "спасибо"
+  - "ок"
+  - "окей"
+  - "хорошо"
+  - "да"
+  - "нет"
+  - "hi"
+  - "hello"
+  - "bye"
+  - "thanks"
+  - "сәлем"
+  - "рахмет"
+
+# Поля которые LLM должен использовать из контекста RAG
+# Подставляются в system prompt инструкцию
+context_fields:
+  - "name"
+  - "cabinet"
+  - "schedule"
+  - "specialization"
+  - "department"
+
+# Путь к документам для индексации
+documents_path: "data/documents/"
+index_cache_path: "data/index_cache/"
+
+# Azure Search index configuration
+azure_index_name: "hospitalrag-index"
+azure_content_field: "snippet"
+
+enable_web_search: false
+
+

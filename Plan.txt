@@ -1,0 +1,33 @@
+# Compact AI Avatar Widget
+
+## Summary
+
+- Create a self-contained Vite/React + FastAPI project inside the current workspace, based on a copied AVARA project.
+- Embed the local AVARA website (`public/host-page/index.html`) as the full-page background and display the avatar as a responsive floating widget, matching the reference placement and proportions.
+- Keep text chat, microphone/PTT voice interaction, TTS, lip-sync, settings, API/WebSocket communication, and the avatar’s original visual assets.
+
+## Implementation Changes
+
+- Copy the AVARA source, assets, backend, working `.env`, `config.json`, certificates, and package metadata into the new project; omit generated directories such as `node_modules`, `dist`, `venv`, caches, and Python bytecode.
+- Serve the supplied page from Vite as an isolated full-screen iframe so its large saved HTML/CSS cannot interfere with the React widget.
+- Replace the kiosk layout with a fixed bottom-right widget:
+  - Open by default, with a button to collapse and restore it.
+  - Show a compact framed 3D avatar viewport, message history/transcript, text composer, send action, microphone/voice controls, audio toggle, and settings button.
+  - Adapt to mobile by using the available screen width and a stable height without covering controls.
+  - Reuse the original Nika model, animation, lip-sync, colors, icons, and interaction styling.
+- Retain the existing settings modal and persist settings through the current local storage and FastAPI settings endpoints; remove only UI features excluded from this version: onboarding, draggable widgets, camera/attachments, RAG upload controls, and proactive kiosk messages.
+- Keep the existing FastAPI API and `/ws/chat` protocol unchanged, with Vite proxying `/api`, `/stt`, and `/ws` to the backend.
+- Provide `run_app.bat` that checks/creates `.venv`, installs Python and Node dependencies when absent, starts FastAPI, waits for its health endpoint, then starts Vite and prints the local URL.
+
+## Validation
+
+- Build the frontend successfully with `npm run build`.
+- Start via the BAT file and verify backend health, settings request, STT route availability, and WebSocket connection.
+- Verify desktop and mobile widget layouts in a browser: avatar is visible, collapse/restore works, settings open, text messages render, microphone states work, and a configured AI provider returns a voiced reply with lip-sync.
+- Confirm the host HTML remains interactive behind the widget and does not receive unintended clicks through the widget controls.
+
+## Assumptions
+
+- The copied `.env` and `config.json` are private local files and remain ignored by Git; the new copy should immediately use the same configured API services as the original.
+- The reference is the design guide for placement and compactness, while the AVARA avatar’s established visual language and controls remain authoritative.
+- This first version intentionally excludes camera, file upload, RAG document management, onboarding, draggable widgets, and proactive messaging.

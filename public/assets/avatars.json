@@ -1,0 +1,24 @@
+{
+  "avatars": [
+    {
+      "id": "nika",
+      "name": "Nika",
+      "modelPath": "/assets/Nika.glb",
+      "thumbnailPath": "/assets/Nika.jpg",
+      "visemeMap": {
+        "1": 72, "2": 69, "3": 68, "4": 66, "5": 71, "6": 67, "7": 65, "8": 64,
+        "9": 53, "10": 52, "11": 55, "12": 57, "13": 54, "14": 59, "15": 58,
+        "16": 56, "17": 60, "18": 61, "19": 62, "20": 63, "21": 70
+      },
+      "jawOpenIndex": 17,
+      "emotionMap": {
+        "Happy": 74, "Sad": 75, "Surprised": 76, "Angry": 77, "Scared": 78
+      },
+      "idleAnimationKeyword": "idle",
+      "talkAnimationKeyword": "speak",
+      "visemeWeightMax": 0.6,
+      "jawOpenMax": 0.4,
+      "eyeBonesInverted": true
+    }
+  ]
+}

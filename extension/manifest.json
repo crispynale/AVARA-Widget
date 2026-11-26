@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "AVARA 3D AI Assistant",
+  "version": "1.0.0",
+  "description": "Интерактивный 3D AI-ассистент Nika поверх любых веб-страниц",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://localhost:8080/*",
+    "ws://localhost:8080/*",
+    "http://127.0.0.1:8080/*",
+    "ws://127.0.0.1:8080/*"
+  ],
+  "action": {
+    "default_title": "Открыть / свернуть ассистента AVARA"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["contentScript.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "assets/*",
+        "hdri/*",
+        "backgrounds/*",
+        "chunks/*"
+      ],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}
