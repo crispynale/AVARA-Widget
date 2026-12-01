@@ -104,11 +104,11 @@ AVARA Platform Architecture
 ### ⚡ Performance & Low-Latency Pipeline
 - **Allocation-Free 60+ FPS Render Loop**: 3D gaze tracking and morph target calculations use cached bone references and reusable vector scratchpads, eliminating Garbage Collection spikes and micro-stutters.
 - **Zero-Copy Direct Audio Decoding**: WebSocket audio payloads decode directly into `ArrayBuffer` and Web Audio `decodeAudioData`, skipping intermediate `Blob` allocations and fast-pathing `AudioContext` / `HeadAudioService` readiness checks.
-- **True Streaming Responses API**: OpenAI Responses API (`gpt-*` models) streams text tokens (`response.output_text.delta`) live instead of buffering the full completion before sending.
+- **True Streaming Responses API & Fast Reasoning**: OpenAI Responses API (`gpt-*` models) streams text tokens (`response.output_text.delta`) live instead of buffering the full completion, and uses `reasoning={"effort": "low"}` on reasoning models (`gpt-5*`, `gpt-6*`, `o*`) to minimize time-to-first-token.
 - **Decoupled Concurrent TTS Pipeline**: Sentence-level TTS synthesis runs concurrently in an ordered `asyncio.Queue` without blocking LLM token streaming, while delivering audio chunks to the client in strict FIFO order.
 - **Fast First-Word TTS Chunking**: The server splits opening sentences at an ultra-low 8-character threshold, allowing the avatar to start speaking opening greetings within ~200-300ms while the LLM is still streaming subsequent tokens.
 - **Zero Cold-Start Model Pre-Warming**: Whisper STT models and semantic routing tables pre-warm asynchronously in background threads on FastAPI startup, preventing initial voice input latency penalties.
-- **Resilient Edge-TTS Engine with Automatic Fallback**: `edge-tts` (`>=7.4.2`) serializes WebSocket handshakes with a short cooldown and groups normal replies (`<500` chars) into a single request to avoid Microsoft's IP rate-limiting (`close code 1006`). Each attempt uses a 6-second timeout via `asyncio.wait_for`; if Edge-TTS is temporarily throttled, the backend seamlessly falls back to OpenAI `tts-1` (when an OpenAI key is configured) or free `gTTS` so the avatar never goes silent.
+- **Resilient Edge-TTS Engine with Circuit Breaker & Instant Fallback**: `edge-tts` (`>=7.4.2`) uses a 3.5-second fast-fail timeout and a 120-second circuit breaker. If Microsoft throttles the IP (`close code 1006` / timeout), subsequent chunks and messages skip Edge-TTS in 0 ms, re-enable sentence-level (`8 / 55` char) streaming, and route directly to OpenAI `tts-1` or free `gTTS`.
 
 ---
 

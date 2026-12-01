@@ -294,9 +294,10 @@ class AppLogic:
         turn = 0
         current_input = input_items
         full_collected = []
+        is_reasoning_model = model.lower().startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
 
         while True:
-            stream = await self.openai_client.responses.create(
+            create_kwargs = dict(
                 model=model,
                 instructions=enforced_instructions,
                 input=current_input,
@@ -305,6 +306,19 @@ class AppLogic:
                 store=False,  # stateless — we manage history ourselves
                 stream=True,
             )
+            if is_reasoning_model:
+                create_kwargs["reasoning"] = {"effort": "low"}
+
+            try:
+                stream = await self.openai_client.responses.create(**create_kwargs)
+            except Exception as req_err:
+                if is_reasoning_model and "reasoning" in str(req_err).lower():
+                    logger.warning(f"[ResponsesAPI] Model {model} rejected reasoning param, retrying without it.")
+                    create_kwargs.pop("reasoning", None)
+                    is_reasoning_model = False
+                    stream = await self.openai_client.responses.create(**create_kwargs)
+                else:
+                    raise
 
             completed_response = None
             async for event in stream:

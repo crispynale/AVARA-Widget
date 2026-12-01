@@ -834,13 +834,15 @@ async def websocket_endpoint(websocket: WebSocket):
                         bool(re.search(r'https?://\S*$|www\.\S*$', sentence_buffer))  # mid-URL
                     )
                     # Sentence TTS logic:
-                    # - For edge-tts: only flush mid-stream if buffer exceeds 500 chars (avoids Microsoft
-                    #   rate-limiting rapid consecutive WebSocket handshakes with close code 1006).
-                    # - For paid engines (Azure / ElevenLabs): split at sentence boundaries (8 / 55 chars).
+                    # - When Edge-TTS is active and healthy: buffer up to 500 chars to avoid Microsoft
+                    #   rate-limiting rapid consecutive WebSocket handshakes.
+                    # - When using paid engines (Azure / ElevenLabs) OR when Edge-TTS is in fallback
+                    #   cooldown (OpenAI tts-1 / gTTS): split per sentence (8 / 55 chars) for instant voice!
+                    use_single_edge_batch = (tts_mode == "edge-tts" and tts_engine.is_edge_available)
                     should_try_split = (
                         not has_unclosed_link
                         and any(p in token_str for p in ".!?\n")
-                        and (tts_mode != "edge-tts" or len(sentence_buffer) >= 500)
+                        and (not use_single_edge_batch or len(sentence_buffer) >= 500)
                     )
                     if should_try_split:
                         # Mask URLs/citations/numbers before splitting to avoid cutting inside them
@@ -870,7 +872,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             # from the same IP (close code 1006). Accumulate up to 500 chars so normal
                             # responses go in ONE reliable Edge-TTS call instead of colliding.
                             # Paid engines (Azure / ElevenLabs): keep fast 8 / 55 char chunking.
-                            if tts_mode == "edge-tts":
+                            if use_single_edge_batch:
                                 min_len = 500
                             else:
                                 min_len = 8 if chunks_spoken_count == 0 else 55

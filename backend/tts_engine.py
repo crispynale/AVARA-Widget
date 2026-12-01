@@ -53,6 +53,12 @@ class TTSEngine:
         self._az_params = {"key": "", "region": "", "voice": ""}
         self._edge_lock = asyncio.Lock()
         self._last_edge_done = 0.0
+        self._edge_disabled_until = 0.0
+
+    @property
+    def is_edge_available(self) -> bool:
+        """True unless Edge-TTS recently failed/timed out and is in cooldown."""
+        return time.monotonic() >= self._edge_disabled_until
 
     # ... (other methods)
 
@@ -134,16 +140,21 @@ class TTSEngine:
                     logger.error(f"[TTS] gTTS fallback failed: {g_err}")
 
     async def _generate_edge_stream(self, text: str, voice: Optional[str] = None) -> AsyncGenerator[Tuple[bytes, List[dict]], None]:
+        # Circuit breaker: if Edge-TTS recently failed/timed out, skip straight to fallback (0ms wait)
+        if not self.is_edge_available:
+            return
+
         # Auto-detect language if no voice specified
         if not voice:
             lang = detect_text_language(text)
             voice = EDGE_VOICE_MAP.get(lang, self.default_voice)
             logger.info(f"Edge-TTS auto-detected language: {lang}, voice: {voice}")
 
-        max_retries = 2
-        # Keep per-attempt timeout tight (6s) so fallback (OpenAI tts-1 / gTTS)
-        # triggers quickly if Microsoft throttles this IP.
-        ATTEMPT_TIMEOUT = 6.0
+        # Fast-fail timeout (3.5s) + 1 attempt: if Microsoft throttles this IP,
+        # trip the 120s circuit breaker immediately so OpenAI tts-1 / gTTS takes over
+        # without making the user wait 12+ seconds on every message.
+        ATTEMPT_TIMEOUT = 3.5
+        EDGE_COOLDOWN_ON_FAIL = 120.0
         MIN_EDGE_COOLDOWN = 0.6
 
         async def _attempt(v: str) -> bytes:
@@ -157,43 +168,30 @@ class TTSEngine:
                 raise RuntimeError("No audio was received. Please verify that your parameters are correct.")
             return audio_data
 
-        # Serialize Edge-TTS WebSocket requests with self._edge_lock and a short cooldown:
-        # Microsoft closes back-to-back/concurrent connections with 1006 / NoAudioReceived.
-        # Meanwhile server.py's asyncio.Queue keeps LLM token streaming unblocked.
         async with self._edge_lock:
+            # Re-check inside lock in case a concurrent task just tripped the breaker
+            if not self.is_edge_available:
+                return
+
             elapsed = time.monotonic() - self._last_edge_done
             if self._last_edge_done > 0 and elapsed < MIN_EDGE_COOLDOWN:
                 await asyncio.sleep(MIN_EDGE_COOLDOWN - elapsed)
 
-            for attempt in range(max_retries):
-                try:
-                    audio_data = await asyncio.wait_for(_attempt(voice), timeout=ATTEMPT_TIMEOUT)
-                    self._last_edge_done = time.monotonic()
-                    yield audio_data, []
-                    return
-                except asyncio.TimeoutError:
-                    logger.warning(f"Edge-TTS attempt {attempt + 1}/{max_retries} timed out after {ATTEMPT_TIMEOUT}s")
-                    if attempt < max_retries - 1:
-                        await asyncio.sleep(0.4)
-                except Exception as e:
-                    err_msg = str(e)
-                    is_transient = (
-                        "No audio was received" in err_msg
-                        or "1006" in err_msg
-                        or "closed the connection" in err_msg
-                        or "403" in err_msg
-                        or "Invalid response status" in err_msg
-                        or "Handshake" in err_msg
-                        or "ConnectionReset" in err_msg
-                        or "Connection" in err_msg
-                    )
-                    if attempt < max_retries - 1 and is_transient:
-                        logger.warning(f"Edge-TTS attempt {attempt + 1}/{max_retries} failed ({e}), retrying in 0.40s...")
-                        await asyncio.sleep(0.4)
-                    else:
-                        logger.error(f"Error generating Edge TTS (attempt {attempt + 1}/{max_retries}): {e}")
-                        self._last_edge_done = time.monotonic()
-                        return  # Give up gracefully — fallback or text-only continues
+            try:
+                audio_data = await asyncio.wait_for(_attempt(voice), timeout=ATTEMPT_TIMEOUT)
+                self._last_edge_done = time.monotonic()
+                yield audio_data, []
+                return
+            except asyncio.TimeoutError:
+                logger.warning(f"Edge-TTS timed out after {ATTEMPT_TIMEOUT}s; enabling {EDGE_COOLDOWN_ON_FAIL:.0f}s fallback mode.")
+                self._edge_disabled_until = time.monotonic() + EDGE_COOLDOWN_ON_FAIL
+                self._last_edge_done = time.monotonic()
+                return
+            except Exception as e:
+                logger.warning(f"Edge-TTS failed ({e}); enabling {EDGE_COOLDOWN_ON_FAIL:.0f}s fallback mode.")
+                self._edge_disabled_until = time.monotonic() + EDGE_COOLDOWN_ON_FAIL
+                self._last_edge_done = time.monotonic()
+                return
 
     async def _generate_elevenlabs_stream(self, text: str, api_key: str, voice_id: str) -> AsyncGenerator[Tuple[bytes, List[dict]], None]:
         url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream"
