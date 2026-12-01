@@ -775,7 +775,6 @@ async def websocket_endpoint(websocket: WebSocket):
                     elevenlabs_voice_id=settings.get("elevenlabsVoiceId"),
                     azure_speech_key=settings.get("azureSpeechKey"),
                     azure_speech_region=settings.get("azureSpeechRegion"),
-                    openai_client=app_logic.openai_client,
                 )
                 async for chunk, visemes, blendshapes in stream:
                     b64 = base64.b64encode(chunk).decode('utf-8')
@@ -834,11 +833,10 @@ async def websocket_endpoint(websocket: WebSocket):
                         bool(re.search(r'https?://\S*$|www\.\S*$', sentence_buffer))  # mid-URL
                     )
                     # Sentence TTS logic:
-                    # - When Edge-TTS is active and healthy: buffer up to 500 chars to avoid Microsoft
-                    #   rate-limiting rapid consecutive WebSocket handshakes.
-                    # - When using paid engines (Azure / ElevenLabs) OR when Edge-TTS is in fallback
-                    #   cooldown (OpenAI tts-1 / gTTS): split per sentence (8 / 55 chars) for instant voice!
-                    use_single_edge_batch = (tts_mode == "edge-tts" and tts_engine.is_edge_available)
+                    # - For edge-tts: buffer up to 500 chars so normal replies go in a single
+                    #   Edge-TTS WebSocket connection (avoids Microsoft's 1006 rate-limit on rapid chunks).
+                    # - For paid engines (Azure / ElevenLabs): split per sentence (8 / 55 chars).
+                    use_single_edge_batch = (tts_mode == "edge-tts")
                     should_try_split = (
                         not has_unclosed_link
                         and any(p in token_str for p in ".!?\n")

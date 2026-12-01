@@ -5,6 +5,7 @@ Supports English, Russian, and Kazakh voices.
 Detects language from the text automatically.
 """
 import re
+import socket
 import time
 import edge_tts # type: ignore
 import logging
@@ -53,12 +54,17 @@ class TTSEngine:
         self._az_params = {"key": "", "region": "", "voice": ""}
         self._edge_lock = asyncio.Lock()
         self._last_edge_done = 0.0
-        self._edge_disabled_until = 0.0
+        self._edge_connector: Optional[aiohttp.TCPConnector] = None
 
-    @property
-    def is_edge_available(self) -> bool:
-        """True unless Edge-TTS recently failed/timed out and is in cooldown."""
-        return time.monotonic() >= self._edge_disabled_until
+    def _get_edge_connector(self) -> aiohttp.TCPConnector:
+        """Lazily create a persistent IPv4 TCPConnector on the running event loop."""
+        if self._edge_connector is None or self._edge_connector.closed:
+            self._edge_connector = aiohttp.TCPConnector(
+                family=socket.AF_INET,
+                limit=10,
+                ttl_dns_cache=300,
+            )
+        return self._edge_connector
 
     # ... (other methods)
 
@@ -70,8 +76,7 @@ class TTSEngine:
         elevenlabs_key: Optional[str] = None,
         elevenlabs_voice_id: Optional[str] = None,
         azure_speech_key: Optional[str] = None,
-        azure_speech_region: Optional[str] = None,
-        openai_client = None,
+        azure_speech_region: Optional[str] = None
     ) -> AsyncGenerator[Tuple[bytes, List[dict], List[dict]], None]:
         """
         Generates TTS and yields binary chunks with optional visemes.
@@ -99,99 +104,47 @@ class TTSEngine:
             ):
                 yield chunk, visemes, blendshapes
         else:
-            # Edge-TTS with automatic OpenAI TTS / gTTS fallback if Microsoft rate-limits the IP
-            got_audio = False
+            # Edge-TTS
             async for chunk, visemes in self._generate_edge_stream(clean_text, voice):
-                got_audio = True
                 yield chunk, visemes, []
-            if not got_audio and openai_client is not None:
-                try:
-                    logger.warning("[TTS] Edge-TTS yielded no audio; falling back to OpenAI tts-1...")
-                    resp = await asyncio.wait_for(
-                        openai_client.audio.speech.create(
-                            model="tts-1",
-                            voice="nova",
-                            input=clean_text,
-                            response_format="mp3",
-                        ),
-                        timeout=10.0,
-                    )
-                    audio_bytes = resp.content
-                    if audio_bytes:
-                        got_audio = True
-                        yield audio_bytes, [], []
-                except Exception as fb_err:
-                    logger.error(f"[TTS] OpenAI TTS fallback failed: {fb_err}")
-            if not got_audio:
-                try:
-                    import io
-                    from gtts import gTTS # type: ignore
-                    lang = detect_text_language(clean_text)
-                    gtts_lang = "ru" if lang in ("ru", "kk") else "en"
-                    logger.warning(f"[TTS] Falling back to free gTTS (lang={gtts_lang})...")
-                    def _run_gtts():
-                        buf = io.BytesIO()
-                        gTTS(clean_text, lang=gtts_lang).write_to_fp(buf)
-                        return buf.getvalue()
-                    gtts_bytes = await asyncio.wait_for(asyncio.to_thread(_run_gtts), timeout=8.0)
-                    if gtts_bytes:
-                        yield gtts_bytes, [], []
-                except Exception as g_err:
-                    logger.error(f"[TTS] gTTS fallback failed: {g_err}")
 
     async def _generate_edge_stream(self, text: str, voice: Optional[str] = None) -> AsyncGenerator[Tuple[bytes, List[dict]], None]:
-        # Circuit breaker: if Edge-TTS recently failed/timed out, skip straight to fallback (0ms wait)
-        if not self.is_edge_available:
-            return
-
         # Auto-detect language if no voice specified
         if not voice:
             lang = detect_text_language(text)
             voice = EDGE_VOICE_MAP.get(lang, self.default_voice)
             logger.info(f"Edge-TTS auto-detected language: {lang}, voice: {voice}")
 
-        # Fast-fail timeout (3.5s) + 1 attempt: if Microsoft throttles this IP,
-        # trip the 120s circuit breaker immediately so OpenAI tts-1 / gTTS takes over
-        # without making the user wait 12+ seconds on every message.
-        ATTEMPT_TIMEOUT = 3.5
-        EDGE_COOLDOWN_ON_FAIL = 120.0
-        MIN_EDGE_COOLDOWN = 0.6
+        MIN_EDGE_COOLDOWN = 0.8
 
-        async def _attempt(v: str) -> bytes:
-            """Single Edge-TTS attempt, returns raw audio bytes or raises."""
-            communicate = edge_tts.Communicate(text, v)
-            audio_data = b""
-            async for chunk in communicate.stream():
-                if chunk["type"] == "audio":
-                    audio_data += chunk["data"]
-            if not audio_data:
-                raise RuntimeError("No audio was received. Please verify that your parameters are correct.")
-            return audio_data
-
+        # Serialize Edge-TTS WebSocket requests with self._edge_lock and a short cooldown
+        # so consecutive connections from the same IP don't trigger Microsoft's 1006 rate-limit.
+        # Uses persistent IPv4 TCPConnector + edge-tts's built-in retry & DRM refresh logic.
         async with self._edge_lock:
-            # Re-check inside lock in case a concurrent task just tripped the breaker
-            if not self.is_edge_available:
-                return
-
             elapsed = time.monotonic() - self._last_edge_done
             if self._last_edge_done > 0 and elapsed < MIN_EDGE_COOLDOWN:
                 await asyncio.sleep(MIN_EDGE_COOLDOWN - elapsed)
 
             try:
-                audio_data = await asyncio.wait_for(_attempt(voice), timeout=ATTEMPT_TIMEOUT)
+                communicate = edge_tts.Communicate(
+                    text,
+                    voice,
+                    connector=self._get_edge_connector(),
+                    connect_timeout=5,
+                    receive_timeout=15,
+                    max_retries=2,
+                    retry_delay=0.5,
+                )
+                audio_data = b""
+                async for chunk in communicate.stream():
+                    if chunk["type"] == "audio":
+                        audio_data += chunk["data"]
                 self._last_edge_done = time.monotonic()
-                yield audio_data, []
-                return
-            except asyncio.TimeoutError:
-                logger.warning(f"Edge-TTS timed out after {ATTEMPT_TIMEOUT}s; enabling {EDGE_COOLDOWN_ON_FAIL:.0f}s fallback mode.")
-                self._edge_disabled_until = time.monotonic() + EDGE_COOLDOWN_ON_FAIL
-                self._last_edge_done = time.monotonic()
-                return
+                if audio_data:
+                    yield audio_data, []
             except Exception as e:
-                logger.warning(f"Edge-TTS failed ({e}); enabling {EDGE_COOLDOWN_ON_FAIL:.0f}s fallback mode.")
-                self._edge_disabled_until = time.monotonic() + EDGE_COOLDOWN_ON_FAIL
                 self._last_edge_done = time.monotonic()
-                return
+                logger.error(f"Error generating Edge TTS: {e}")
 
     async def _generate_elevenlabs_stream(self, text: str, api_key: str, voice_id: str) -> AsyncGenerator[Tuple[bytes, List[dict]], None]:
         url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream"

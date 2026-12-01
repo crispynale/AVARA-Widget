@@ -108,7 +108,7 @@ AVARA Platform Architecture
 - **Decoupled Concurrent TTS Pipeline**: Sentence-level TTS synthesis runs concurrently in an ordered `asyncio.Queue` without blocking LLM token streaming, while delivering audio chunks to the client in strict FIFO order.
 - **Fast First-Word TTS Chunking**: The server splits opening sentences at an ultra-low 8-character threshold, allowing the avatar to start speaking opening greetings within ~200-300ms while the LLM is still streaming subsequent tokens.
 - **Zero Cold-Start Model Pre-Warming**: Whisper STT models and semantic routing tables pre-warm asynchronously in background threads on FastAPI startup, preventing initial voice input latency penalties.
-- **Resilient Edge-TTS Engine with Circuit Breaker & Instant Fallback**: `edge-tts` (`>=7.4.2`) uses a 3.5-second fast-fail timeout and a 120-second circuit breaker. If Microsoft throttles the IP (`close code 1006` / timeout), subsequent chunks and messages skip Edge-TTS in 0 ms, re-enable sentence-level (`8 / 55` char) streaming, and route directly to OpenAI `tts-1` or free `gTTS`.
+- **Resilient Edge-TTS Engine**: `edge-tts` (`>=7.4.2`) reuses a persistent IPv4 `aiohttp.TCPConnector` (avoiding Windows IPv6 Happy Eyeballs stalls and redundant DNS/TLS handshakes), serializes requests with a 0.8s cooldown, and batches normal replies (`<500` chars) into a single WebSocket request to prevent Microsoft's `close code 1006` rate-limiting on rapid consecutive chunks.
 
 ---
 
