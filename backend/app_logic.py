@@ -213,7 +213,7 @@ class AppLogic:
         rag_provider: str = "none",
         enable_web_search: bool = False,
         image_b64: str = None
-    ) -> str:
+    ) -> AsyncGenerator[str, None]:
         """
         Calls OpenAI Responses API with function calling and optional file_search.
         Used when ragProvider = 'openai' and model is gpt-*.
@@ -289,35 +289,48 @@ class AppLogic:
         else:
             input_items.append({"role": "user", "content": query})
 
-        # --- First API call ---
-        response = await self.openai_client.responses.create(
-            model=model,
-            instructions=enforced_instructions,
-            input=input_items,
-            tools=tools if tools else None,
-            parallel_tool_calls=False,  # safer for AVARA's sequential flow
-            store=False  # stateless — we manage history ourselves
-        )
-
-        # --- Handle function calls (multi-turn tool loop) ---
+        # --- Streaming API call + multi-turn tool loop ---
         MAX_TOOL_TURNS = 3  # prevent infinite loops
         turn = 0
-        
-        # Diagnostic logging for actual tool types invoked
-        called_tools = [item.type for item in response.output if hasattr(item, 'type')]
-        logger.info(f"[ResponsesAPI] Model called these tool steps: {called_tools}")
+        current_input = input_items
+        full_collected = []
 
-        while turn < MAX_TOOL_TURNS:
-            # Collect all function_call items from output
+        while True:
+            stream = await self.openai_client.responses.create(
+                model=model,
+                instructions=enforced_instructions,
+                input=current_input,
+                tools=tools if tools else None,
+                parallel_tool_calls=False,  # safer for AVARA's sequential flow
+                store=False,  # stateless — we manage history ourselves
+                stream=True,
+            )
+
+            completed_response = None
+            async for event in stream:
+                etype = getattr(event, "type", "")
+                if etype == "response.output_text.delta":
+                    delta = getattr(event, "delta", "")
+                    if delta:
+                        full_collected.append(delta)
+                        yield delta
+                elif etype == "response.completed":
+                    completed_response = getattr(event, "response", None)
+
+            if not completed_response:
+                break
+
+            called_tools = [item.type for item in completed_response.output if hasattr(item, 'type')]
+            logger.info(f"[ResponsesAPI] Turn {turn} tool steps: {called_tools}")
+
             fn_calls = [
-                item for item in response.output
-                if item.type == "function_call"
+                item for item in completed_response.output
+                if getattr(item, "type", None) == "function_call"
             ]
+            if not fn_calls or turn >= MAX_TOOL_TURNS:
+                break
 
-            if not fn_calls:
-                break  # no more tool calls, done
-
-            # Execute all function calls
+            # Execute all function calls in parallel if multiple, or sequentially
             tool_outputs = []
             for fn in fn_calls:
                 logger.info(f"[ResponsesAPI] Calling function: {fn.name}({fn.arguments})")
@@ -328,86 +341,38 @@ class AppLogic:
                     "output": result
                 })
 
-            # Second API call: send function results back
-            # IMPORTANT: pass full previous output + new tool results as input
-            follow_up_input = list(response.output) + tool_outputs
-            response = await self.openai_client.responses.create(
-                model=model,
-                instructions=enforced_instructions,
-                input=follow_up_input,
-                tools=tools if tools else None,
-                parallel_tool_calls=False,
-                store=False
-            )
+            current_input = list(completed_response.output) + tool_outputs
             turn += 1
 
-        # --- Extract final text + inline citations from response output items ---
-        # OpenAI Responses API puts file_search citations as 'annotations' on message items.
-        # We extract them and append 【doc:filename】 badges inline in the text.
-        raw_text = response.output_text or ""
-
-        # Try to build richer text with annotations from output items
-        try:
-            enriched_parts = []
-            for item in response.output:
-                # message items have role="assistant" and content list
-                if not hasattr(item, 'role') or item.role != 'assistant':
-                    continue
-                contents = getattr(item, 'content', []) or []
-                for content_block in contents:
-                    block_text = getattr(content_block, 'text', '') or ''
-                    annotations = getattr(content_block, 'annotations', []) or []
-                    if not block_text:
+        # Append any file_citation badges not already present in streamed text
+        if completed_response:
+            try:
+                streamed_so_far = "".join(full_collected)
+                extra_badges = []
+                for item in completed_response.output:
+                    if getattr(item, 'role', None) != 'assistant':
                         continue
-
-                    if annotations:
-                        # Build mapping: citation index mark → filename
-                        rebuilt = block_text
-                        seen_files = []
-                        for ann in annotations:
-                            ann_type = getattr(ann, 'type', '')
-                            if ann_type == 'file_citation':
+                    for content_block in (getattr(item, 'content', []) or []):
+                        for ann in (getattr(content_block, 'annotations', []) or []):
+                            if getattr(ann, 'type', '') == 'file_citation':
                                 file_id = getattr(ann, 'file_id', '')
                                 filename = getattr(ann, 'filename', '') or file_id or 'База знаний'
-                                ann_token = getattr(ann, 'text', '')  # e.g. 【4:0†filename】
                                 basename = filename.split('/')[-1].split('\\')[-1]
                                 display = re.sub(r'^(?:doc:\s*)+', '', basename, flags=re.IGNORECASE)
                                 display = re.sub(r'\.(docx?|pdf|txt|md)$', '', display, flags=re.IGNORECASE).strip()
                                 badge = f'\u3010doc:{display}\u3011'
-                                if ann_token:
-                                    rebuilt = rebuilt.replace(ann_token, badge)
-                                elif display not in seen_files:
-                                    seen_files.append(display)
-                        # Append any files not already inlined
-                        for f in seen_files:
-                            if f'\u3010doc:{f}\u3011' not in rebuilt:
-                                rebuilt = rebuilt.rstrip() + f' \u3010doc:{f}\u3011'
-                        enriched_parts.append(rebuilt)
-                    else:
-                        enriched_parts.append(block_text)
+                                if badge not in streamed_so_far and badge not in extra_badges:
+                                    extra_badges.append(badge)
+                if extra_badges:
+                    tail = ' ' + ' '.join(extra_badges)
+                    full_collected.append(tail)
+                    yield tail
+            except Exception as e:
+                logger.warning(f"[ResponsesAPI] Could not extract annotations: {e}")
 
-            if enriched_parts:
-                raw_text = ' '.join(enriched_parts)
-        except Exception as e:
-            logger.warning(f"[ResponsesAPI] Could not extract annotations: {e}. Using output_text fallback.")
-            raw_text = response.output_text or ""
-
-        # Normalize any remaining 【4:0†filename】 tokens (and strip any duplicate doc: prefix)
-        def _normalize_citation(m):
-            name = m.group(1).strip()
-            name = re.sub(r'^(?:doc:\s*)+', '', name, flags=re.IGNORECASE)
-            if '\u2020' in name:  # dagger †
-                name = name.split('\u2020', 1)[1].strip()
-            name = re.sub(r'^\d+:\d+\s*', '', name)
-            if not name or name.lower() == 'source':
-                name = '\u0411\u0430\u0437\u0430 \u0437\u043d\u0430\u043d\u0438\u0439'  # База знаний
-            display = re.sub(r'^(?:doc:\s*)+', '', name, flags=re.IGNORECASE)
-            display = re.sub(r'\.(docx?|pdf|txt|md)$', '', display, flags=re.IGNORECASE).strip()
-            return f'\u3010doc:{display}\u3011'
-
-        clean_text = re.sub(r'\u3010([^\u3011]+)\u3011', _normalize_citation, raw_text).strip()
-        logger.info(f"[ResponsesAPI] Final response length={len(clean_text)}, has_citations={'doc:' in clean_text}")
-        return clean_text
+        final_text = "".join(full_collected).strip()
+        self.chat_history.append({"role": "assistant", "content": final_text})
+        logger.info(f"[ResponsesAPI] Streamed & saved response, length={len(final_text)}")
 
     async def ask_query(
         self,
@@ -454,7 +419,7 @@ class AppLogic:
                 else:
                     logger.info(f"[REWRITE] Skipped for rag_provider={rag_provider} — model has full history")
                 
-                print(f"[RAG DEBUG] provider={rag_provider}", flush=True)
+                logger.debug(f"[RAG] provider={rag_provider}")
                 if rag_provider == "openai":
                     # file_search делается внутри Responses API — local query не нужен
                     context = ""
@@ -466,7 +431,7 @@ class AppLogic:
                         k=3,
                         provider=rag_provider
                     )
-                print(f"[RAG DEBUG] context length={len(context) if context else 0}", flush=True)
+                logger.debug(f"[RAG] context length={len(context) if context else 0}")
             
         # 1. Build the base full_system (Identity + Rules) WITHOUT RAG context
         current_dt = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -516,9 +481,7 @@ class AppLogic:
                 )
             gemma_messages.append({"role": "user", "content": user_content})
             messages = gemma_messages
-            
-            # DEBUG: Print the final message structure to terminal
-            print(f"[LLM DEBUG] FINAL MESSAGES SENT TO {model}:\n{json.dumps(messages, ensure_ascii=False, indent=2)}", flush=True)
+            logger.debug(f"[LLM] gemma4 messages prepared, count={len(messages)}")
         else:
             # Standard pattern for GPT/Azure
             messages = [{"role": "system", "content": augmented_prompt}] + self.chat_history[-6:]
@@ -559,8 +522,7 @@ class AppLogic:
             # -------------------------------------------------------------
 
             
-            # DEBUG for other models as well
-            print(f"[LLM DEBUG] FINAL MESSAGES SENT TO {model}:\n{json.dumps(messages, ensure_ascii=False, indent=2)}", flush=True)
+            logger.debug(f"[LLM] {model} messages prepared, count={len(messages)}")
         
         logger.info(f"LLM Query: model={model}, messages={len(messages)}")
         # Use a more explicit check and logging to satisfy strict type checkers
@@ -603,7 +565,7 @@ class AppLogic:
             # Для rag_provider="openai" — контекст не нужен,
             # file_search tool сам достанет релевантные данные из vector store
 
-            response_text = await self._ask_via_responses_api(
+            async for delta in self._ask_via_responses_api(
                 query=rag_query,
                 system_instructions=responses_system,
                 history=self.chat_history[:-1],
@@ -612,46 +574,8 @@ class AppLogic:
                 rag_provider=rag_provider,
                 enable_web_search=enable_web_search,
                 image_b64=image_b64
-            )
-            # Сохранить ответ ассистента в историю ДО yield
-            self.chat_history.append({"role": "assistant", "content": response_text})
-            logger.info(f"[ResponsesAPI] Saved assistant response to history, length={len(response_text)}")
-            # Стриминг через WebSocket: разбиваем ответ на предложения.
-            # Сначала маскируем URLs и цитаты, чтобы точки внутри них не резали предложения.
-            def _split_sentences_url_safe(text: str):
-                masked = text
-                placeholders = {}
-                idx = 0
-                patterns = (
-                    r'\u3010[^\u3011]*\u3011',
-                    r'!?\[[^\]]*\]\([^)]*\)',
-                    r'https?://\S+',
-                    r'www\.\S+',
-                    r'\b\d+\.\d+\b',          # Decimal numbers (e.g. 2.0, 3.14)
-                    r'(?:^|\s)\d+\.(?=\s|$)',  # List numbers (e.g. 1. , 2. )
-                )
-                for pattern in patterns:
-                    for m in list(re.finditer(pattern, masked)):
-                        key = f'\x00P{idx}\x00'
-                        placeholders[key] = m.group(0)
-                        masked = masked.replace(m.group(0), key, 1)
-                        idx += 1
-                parts = re.split(r'([.!?\n]+)', masked)
-                segments = []
-                for j in range(0, len(parts), 2):
-                    chunk = parts[j]
-                    punct = parts[j+1] if j+1 < len(parts) else ""
-                    seg = chunk + punct
-                    if seg.strip():
-                        for key, val in placeholders.items():
-                            seg = seg.replace(key, val)
-                        segments.append(seg)
-                return segments
-
-            for segment in _split_sentences_url_safe(response_text):
-                if segment:
-                    yield segment
-                    await asyncio.sleep(0.015)
+            ):
+                yield delta
             return
 
         try:

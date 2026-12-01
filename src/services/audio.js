@@ -46,6 +46,9 @@ export class AudioService {
      * Essential to call this on a USER GESTURE (click).
      */
     static async unlockAudio() {
+        if (this.sharedCtx && this.sharedCtx.state === 'running') {
+            return;
+        }
         if (!this.sharedCtx) {
             console.log("[Audio] Initializing Web Audio Context...");
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -391,8 +394,12 @@ export class AudioService {
         AudioService.isPlaybackRunning = true;
         return new Promise(async (resolve, reject) => {
             try {
-                await this.unlockAudio();
-                await HeadAudioService.init(this.sharedCtx);
+                if (!this.sharedCtx || this.sharedCtx.state !== 'running') {
+                    await this.unlockAudio();
+                }
+                if (!HeadAudioService.initialized) {
+                    await HeadAudioService.init(this.sharedCtx);
+                }
                 let arrayBuffer;
                 if (audioData instanceof ArrayBuffer) {
                     arrayBuffer = audioData;

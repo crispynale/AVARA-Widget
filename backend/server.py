@@ -698,11 +698,7 @@ async def websocket_endpoint(websocket: WebSocket):
             if azure_openai_endpoint and azure_openai_key:
                 app_logic.set_azure_openai_credentials(azure_openai_endpoint, azure_openai_key)
 
-            # ── DIAGNOSTIC LOG ────────────────────────────────────────────────
-            print(f"[SERVER DEBUG] model={settings.get('model')}", flush=True)
-            print(f"[SERVER DEBUG] ragProvider={settings.get('ragProvider')}", flush=True)
-            print(f"[SERVER DEBUG] all settings keys={list(settings.keys())}", flush=True)
-            # ─────────────────────────────────────────────────────────────────
+            logger.debug(f"[query] model={settings.get('model')} rag={settings.get('ragProvider')}")
 
             # Lazy unloading STT/RAG
             stt_model = settings.get("sttModel", "base")
@@ -766,95 +762,15 @@ async def websocket_endpoint(websocket: WebSocket):
 
             chunks_spoken_count = 0
 
-            async for token in generator:
-                if not first_token_sent:
-                    first_token_duration = (time.perf_counter() - start_llm) * 1000
-                    logger.info(f"LLM First token in {first_token_duration:.2f}ms")
-                    await websocket.send_json({"type": "status", "status": "speaking", "isProactive": is_proactive})
-                    first_token_sent = True
-                
-                token_str = str(token)
-                full_text += token_str
-                token_buffer += token_str
-                sentence_buffer += token_str
+            # Ordered async TTS pipeline: synthesize chunks concurrently without
+            # blocking LLM token streaming, while sending audio in strict FIFO order.
+            tts_queue: asyncio.Queue = asyncio.Queue()
+            pending_tts_tasks: list[asyncio.Task] = []
 
-                # Display logic (text_replace)
-                display = re.sub(EMO_PATTERN, "", token_buffer, flags=re.IGNORECASE)
-                display = re.sub(r"\*\w*$", "", display) # Hide partial tag
-                await websocket.send_json({"type": "text_replace", "text": display, "isProactive": is_proactive})
-
-                # Sentence TTS logic: only split when punctuation is encountered and not in the middle of a link/bracket
-                has_unclosed_link = (
-                    sentence_buffer.count('[') > sentence_buffer.count(']') or
-                    sentence_buffer.count('(') > sentence_buffer.count(')') or
-                    sentence_buffer.count('\u3010') > sentence_buffer.count('\u3011') or  # 【 】 OpenAI citations
-                    bool(re.search(r'https?://\S*$|www\.\S*$', sentence_buffer))  # mid-URL
-                )
-                if not has_unclosed_link and any(p in token_str for p in ".!?\n"):
-                    # Mask URLs/citations/numbers before splitting to avoid cutting inside them
-                    _masked = sentence_buffer
-                    _ph = {}
-                    _idx = 0
-                    split_mask_patterns = (
-                        r'\u3010[^\u3011]*\u3011',
-                        r'!?\[[^\]]*\]\([^)]*\)',
-                        r'https?://\S+',
-                        r'www\.\S+',
-                        r'\b\d+\.\d+\b',          # Decimal numbers like 2.0, 3.14
-                        r'(?:^|\s)\d+\.(?=\s|$)',  # List numbers like 1. , 2. 
-                    )
-                    for _pat in split_mask_patterns:
-                        for _m in list(re.finditer(_pat, _masked)):
-                            _k = f'\x00S{_idx}\x00'
-                            _ph[_k] = _m.group(0)
-                            _masked = _masked.replace(_m.group(0), _k, 1)
-                            _idx += 1
-                    parts = re.split(r'([.!?\n]+)', _masked)
-                    # We need at least [content, punctuation, remainder]
-                    if len(parts) > 2:
-                        to_speak_candidate = (parts[0] + parts[1]).strip()
-                        # Smart chunking threshold:
-                        # Chunk 0: ultra-fast start (>= 8 chars) so avatar speaks opening greetings immediately
-                        # Subsequent chunks: accumulate at least 55 chars to balance smooth speech and WebSocket efficiency
-                        min_len = 8 if chunks_spoken_count == 0 else 55
-                        if len(to_speak_candidate) >= min_len or not parts[2].strip():
-                            to_speak_raw = (parts[0] + parts[1])
-                            remainder_raw = "".join(parts[2:])
-                            for _k, _v in _ph.items():
-                                to_speak_raw = to_speak_raw.replace(_k, _v)
-                                remainder_raw = remainder_raw.replace(_k, _v)
-                            to_speak = to_speak_raw.strip()
-                            sentence_buffer = remainder_raw
-                            
-                            tts_text = ""
-                            if to_speak:
-                                tts_text = strip_markdown_links_for_tts(to_speak)
-                                if tts_text:
-                                    chunks_spoken_count += 1
-                            if tts_text:
-                                # Direct streaming of results to WS
-                                stream = tts_engine.generate_audio_stream(
-                                    tts_text, engine=tts_mode, voice=selected_voice,
-                                    elevenlabs_key=settings.get("elevenlabsKey"),
-                                    elevenlabs_voice_id=settings.get("elevenlabsVoiceId"),
-                                    azure_speech_key=settings.get("azureSpeechKey"),
-                                    azure_speech_region=settings.get("azureSpeechRegion")
-                                )
-                                async for chunk, visemes, blendshapes in stream:
-                                    b64 = base64.b64encode(chunk).decode('utf-8')
-                                    # Send audio, visemes and blendshapes (priority for high-fidelity lip sync)
-                                    await websocket.send_json({
-                                        "type": "audio_chunk", 
-                                        "audio": b64, 
-                                        "visemes": visemes,
-                                        "blendshapeGroups": blendshapes
-                                    })
-
-            # Final flush of sentence buffer
-            final_tts_text = strip_markdown_links_for_tts(sentence_buffer.strip())
-            if final_tts_text:
+            async def _synthesize_tts_chunk(text_to_speak: str):
+                results = []
                 stream = tts_engine.generate_audio_stream(
-                    final_tts_text, engine=tts_mode, voice=selected_voice,
+                    text_to_speak, engine=tts_mode, voice=selected_voice,
                     elevenlabs_key=settings.get("elevenlabsKey"),
                     elevenlabs_voice_id=settings.get("elevenlabsVoiceId"),
                     azure_speech_key=settings.get("azureSpeechKey"),
@@ -862,12 +778,118 @@ async def websocket_endpoint(websocket: WebSocket):
                 )
                 async for chunk, visemes, blendshapes in stream:
                     b64 = base64.b64encode(chunk).decode('utf-8')
-                    await websocket.send_json({
-                        "type": "audio_chunk", 
-                        "audio": b64, 
-                        "visemes": visemes,
-                        "blendshapeGroups": blendshapes
-                    })
+                    results.append((b64, visemes, blendshapes))
+                return results
+
+            async def _tts_sender():
+                while True:
+                    item = await tts_queue.get()
+                    if item is None:
+                        break
+                    try:
+                        chunks_list = await item
+                        for b64, visemes, blendshapes in chunks_list:
+                            await websocket.send_json({
+                                "type": "audio_chunk",
+                                "audio": b64,
+                                "visemes": visemes,
+                                "blendshapeGroups": blendshapes
+                            })
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as e:
+                        logger.error(f"TTS sender chunk error: {e}")
+
+            tts_sender_task = asyncio.create_task(_tts_sender())
+
+            def _enqueue_tts(text_to_speak: str):
+                t = asyncio.create_task(_synthesize_tts_chunk(text_to_speak))
+                pending_tts_tasks.append(t)
+                tts_queue.put_nowait(t)
+
+            try:
+                async for token in generator:
+                    if not first_token_sent:
+                        first_token_duration = (time.perf_counter() - start_llm) * 1000
+                        logger.info(f"LLM First token in {first_token_duration:.2f}ms")
+                        await websocket.send_json({"type": "status", "status": "speaking", "isProactive": is_proactive})
+                        first_token_sent = True
+                    
+                    token_str = str(token)
+                    full_text += token_str
+                    token_buffer += token_str
+                    sentence_buffer += token_str
+
+                    # Display logic (text_replace)
+                    display = re.sub(EMO_PATTERN, "", token_buffer, flags=re.IGNORECASE)
+                    display = re.sub(r"\*\w*$", "", display) # Hide partial tag
+                    await websocket.send_json({"type": "text_replace", "text": display, "isProactive": is_proactive})
+
+                    # Sentence TTS logic: only split when punctuation is encountered and not in the middle of a link/bracket
+                    has_unclosed_link = (
+                        sentence_buffer.count('[') > sentence_buffer.count(']') or
+                        sentence_buffer.count('(') > sentence_buffer.count(')') or
+                        sentence_buffer.count('\u3010') > sentence_buffer.count('\u3011') or  # 【 】 OpenAI citations
+                        bool(re.search(r'https?://\S*$|www\.\S*$', sentence_buffer))  # mid-URL
+                    )
+                    if not has_unclosed_link and any(p in token_str for p in ".!?\n"):
+                        # Mask URLs/citations/numbers before splitting to avoid cutting inside them
+                        _masked = sentence_buffer
+                        _ph = {}
+                        _idx = 0
+                        split_mask_patterns = (
+                            r'\u3010[^\u3011]*\u3011',
+                            r'!?\[[^\]]*\]\([^)]*\)',
+                            r'https?://\S+',
+                            r'www\.\S+',
+                            r'\b\d+\.\d+\b',          # Decimal numbers like 2.0, 3.14
+                            r'(?:^|\s)\d+\.(?=\s|$)',  # List numbers like 1. , 2. 
+                        )
+                        for _pat in split_mask_patterns:
+                            for _m in list(re.finditer(_pat, _masked)):
+                                _k = f'\x00S{_idx}\x00'
+                                _ph[_k] = _m.group(0)
+                                _masked = _masked.replace(_m.group(0), _k, 1)
+                                _idx += 1
+                        parts = re.split(r'([.!?\n]+)', _masked)
+                        # We need at least [content, punctuation, remainder]
+                        if len(parts) > 2:
+                            to_speak_candidate = (parts[0] + parts[1]).strip()
+                            # Smart chunking threshold:
+                            # Chunk 0: ultra-fast start (>= 8 chars) so avatar speaks opening greetings immediately
+                            # Subsequent chunks: accumulate at least 55 chars to balance smooth speech and WebSocket efficiency
+                            min_len = 8 if chunks_spoken_count == 0 else 55
+                            if len(to_speak_candidate) >= min_len or not parts[2].strip():
+                                to_speak_raw = (parts[0] + parts[1])
+                                remainder_raw = "".join(parts[2:])
+                                for _k, _v in _ph.items():
+                                    to_speak_raw = to_speak_raw.replace(_k, _v)
+                                    remainder_raw = remainder_raw.replace(_k, _v)
+                                to_speak = to_speak_raw.strip()
+                                sentence_buffer = remainder_raw
+                                
+                                tts_text = ""
+                                if to_speak:
+                                    tts_text = strip_markdown_links_for_tts(to_speak)
+                                    if tts_text:
+                                        chunks_spoken_count += 1
+                                if tts_text:
+                                    _enqueue_tts(tts_text)
+
+                # Final flush of sentence buffer
+                final_tts_text = strip_markdown_links_for_tts(sentence_buffer.strip())
+                if final_tts_text:
+                    _enqueue_tts(final_tts_text)
+
+                # Signal end of TTS stream and wait for all audio chunks to finish sending in order
+                tts_queue.put_nowait(None)
+                await tts_sender_task
+            except asyncio.CancelledError:
+                tts_sender_task.cancel()
+                for t in pending_tts_tasks:
+                    if not t.done():
+                        t.cancel()
+                raise
 
             llm_total_duration = (time.perf_counter() - start_llm) * 1000
             logger.info(f"LLM Response complete ({llm_total_duration:.2f}ms)")

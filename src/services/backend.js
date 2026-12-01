@@ -132,8 +132,7 @@ export class ChatWebSocket {
             const binary = atob(data.audio);
             const array = new Uint8Array(binary.length);
             for (let i = 0; i < binary.length; i++) array[i] = binary.charCodeAt(i);
-            const blob = new Blob([array], { type: 'audio/mpeg' });
-            if (this.onAudioBlob) this.onAudioBlob(blob, data.visemes || [], data.blendshapeGroups || []);
+            if (this.onAudioBlob) this.onAudioBlob(array.buffer, data.visemes || [], data.blendshapeGroups || []);
         } else if (data.type === 'status' && this.onStatus) {
             this.onStatus(data.status, isPro);
         } else if (data.type === 'token' && this.onToken) {
