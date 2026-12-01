@@ -774,7 +774,8 @@ async def websocket_endpoint(websocket: WebSocket):
                     elevenlabs_key=settings.get("elevenlabsKey"),
                     elevenlabs_voice_id=settings.get("elevenlabsVoiceId"),
                     azure_speech_key=settings.get("azureSpeechKey"),
-                    azure_speech_region=settings.get("azureSpeechRegion")
+                    azure_speech_region=settings.get("azureSpeechRegion"),
+                    openai_client=app_logic.openai_client,
                 )
                 async for chunk, visemes, blendshapes in stream:
                     b64 = base64.b64encode(chunk).decode('utf-8')
@@ -832,7 +833,16 @@ async def websocket_endpoint(websocket: WebSocket):
                         sentence_buffer.count('\u3010') > sentence_buffer.count('\u3011') or  # 【 】 OpenAI citations
                         bool(re.search(r'https?://\S*$|www\.\S*$', sentence_buffer))  # mid-URL
                     )
-                    if not has_unclosed_link and any(p in token_str for p in ".!?\n"):
+                    # Sentence TTS logic:
+                    # - For edge-tts: only flush mid-stream if buffer exceeds 500 chars (avoids Microsoft
+                    #   rate-limiting rapid consecutive WebSocket handshakes with close code 1006).
+                    # - For paid engines (Azure / ElevenLabs): split at sentence boundaries (8 / 55 chars).
+                    should_try_split = (
+                        not has_unclosed_link
+                        and any(p in token_str for p in ".!?\n")
+                        and (tts_mode != "edge-tts" or len(sentence_buffer) >= 500)
+                    )
+                    if should_try_split:
                         # Mask URLs/citations/numbers before splitting to avoid cutting inside them
                         _masked = sentence_buffer
                         _ph = {}
@@ -856,9 +866,14 @@ async def websocket_endpoint(websocket: WebSocket):
                         if len(parts) > 2:
                             to_speak_candidate = (parts[0] + parts[1]).strip()
                             # Smart chunking threshold:
-                            # Chunk 0: ultra-fast start (>= 8 chars) so avatar speaks opening greetings immediately
-                            # Subsequent chunks: accumulate at least 55 chars to balance smooth speech and WebSocket efficiency
-                            min_len = 8 if chunks_spoken_count == 0 else 55
+                            # Edge-TTS: Microsoft rate-limits rapid consecutive WebSocket handshakes
+                            # from the same IP (close code 1006). Accumulate up to 500 chars so normal
+                            # responses go in ONE reliable Edge-TTS call instead of colliding.
+                            # Paid engines (Azure / ElevenLabs): keep fast 8 / 55 char chunking.
+                            if tts_mode == "edge-tts":
+                                min_len = 500
+                            else:
+                                min_len = 8 if chunks_spoken_count == 0 else 55
                             if len(to_speak_candidate) >= min_len or not parts[2].strip():
                                 to_speak_raw = (parts[0] + parts[1])
                                 remainder_raw = "".join(parts[2:])
