@@ -1516,6 +1516,10 @@ async def websocket_endpoint(websocket: WebSocket):
             data = json.loads(data_str)
             msg_type = data.get("type")
             
+            if msg_type == "ping":
+                await websocket.send_json({"type": "pong", "timestamp": data.get("timestamp")})
+                continue
+
             if msg_type == "interrupt":
                 if current_task is not None and not current_task.done(): # type: ignore
                     current_task.cancel() # type: ignore
@@ -1535,8 +1539,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 
                 current_task = asyncio.create_task(run_query(data)) # type: ignore
                 
-    except WebSocketDisconnect:
-        logger.info("WebSocket disconnected")
+    except WebSocketDisconnect as disconnect:
+        logger.info(
+            "WebSocket disconnected code=%s reason=%s",
+            disconnect.code, disconnect.reason or "(none)",
+        )
         if current_task is not None and not current_task.done(): # type: ignore
             current_task.cancel() # type: ignore
 

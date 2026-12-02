@@ -47,6 +47,8 @@ let isWsReady = false;
 let reconnectTimer = null;
 let activeAudioPortId = null;
 let activeHttpUrl = BACKEND_HTTP_URLS[0];
+let lastBackendPingAt = 0;
+let lastBackendPongAt = 0;
 
 const conversationState = {
   messages: [],
@@ -88,6 +90,8 @@ function connectBackendWs() {
     backendWs = new WebSocket(currentWsUrl);
 
     backendWs.onopen = () => {
+      lastBackendPingAt = 0;
+      lastBackendPongAt = Date.now();
       console.log(`[AVARA Background] Connected to Python backend on ${currentWsUrl}`);
       isWsReady = true;
       activeHttpUrl = BACKEND_HTTP_URLS[candidateIndex];
@@ -98,7 +102,10 @@ function connectBackendWs() {
       try {
         const data = JSON.parse(event.data);
 
-        if (data.type === 'token') {
+        if (data.type === 'pong') {
+          lastBackendPongAt = Date.now();
+          return;
+        } else if (data.type === 'token') {
           const currentMsgs = conversationState.messages;
           const last = currentMsgs[currentMsgs.length - 1];
           if (last && last.role === 'assistant') {
@@ -158,7 +165,8 @@ function connectBackendWs() {
       }
     };
 
-    backendWs.onclose = () => {
+    backendWs.onclose = (event) => {
+      console.warn(`[AVARA Background] Backend WebSocket closed code=${event.code} reason=${event.reason || '(none)'}`);
       isWsReady = false;
       broadcastToPorts({ type: 'WS_READY', isReady: false });
       candidateIndex = (candidateIndex + 1) % BACKEND_WS_URLS.length;
@@ -234,6 +242,28 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 
   port.onMessage.addListener((msg) => {
+    if (msg.action === 'KEEPALIVE') {
+      const now = Date.now();
+      if (!backendWs || backendWs.readyState === WebSocket.CLOSED) {
+        connectBackendWs();
+      } else if (backendWs.readyState === WebSocket.OPEN) {
+        if (lastBackendPongAt && now - lastBackendPongAt > 45000) {
+          console.warn('[AVARA Background] Backend heartbeat timed out; reconnecting.');
+          backendWs.close(4000, 'heartbeat timeout');
+          return;
+        }
+        if (now - lastBackendPingAt >= 15000) {
+          try {
+            backendWs.send(JSON.stringify({ type: 'ping', timestamp: now }));
+            lastBackendPingAt = now;
+          } catch (err) {
+            console.warn('[AVARA Background] Heartbeat send failed:', err?.message || err);
+          }
+        }
+      }
+      return;
+    }
+
     if (msg.action === 'QUERY') {
       activeAudioPortId = portId;
       const queryId = msg.queryId || `nika-${Date.now()}`;

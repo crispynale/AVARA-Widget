@@ -117,8 +117,38 @@ export class ChatWebSocket {
         this._pendingQuery = null;
         this.isReady = false;
         this._isClosed = false;
+        this._extensionHeartbeatTimer = null;
+        this._bridgeReconnectTimer = null;
+        this._isPageCached = false;
+        this._onExtensionPageHide = (event) => {
+            if (!event.persisted || this._isClosed) return;
+            this._isPageCached = true;
+            if (this._bridgeReconnectTimer) {
+                clearTimeout(this._bridgeReconnectTimer);
+                this._bridgeReconnectTimer = null;
+            }
+            this._stopExtensionHeartbeat();
+            const port = this.port;
+            this.port = null;
+            if (port) {
+                try { port.disconnect(); } catch {}
+            }
+        };
+        this._onExtensionPageShow = (event) => {
+            if (!event.persisted || this._isClosed) return;
+            this._isPageCached = false;
+            if (this.port) return;
+            if (this._bridgeReconnectTimer) {
+                clearTimeout(this._bridgeReconnectTimer);
+                this._bridgeReconnectTimer = null;
+            }
+            console.info('[AVARA Bridge] Page restored from back/forward cache; reconnecting.');
+            this._connectExtensionBridge();
+        };
 
         if (isExtension) {
+            window.addEventListener('pagehide', this._onExtensionPageHide);
+            window.addEventListener('pageshow', this._onExtensionPageShow);
             this._connectExtensionBridge();
         } else {
             this._connectDirectWs();
@@ -173,9 +203,10 @@ export class ChatWebSocket {
     _connectExtensionBridge() {
         try {
             this.port = chrome.runtime.connect({ name: 'avara-bridge' });
+            this._startExtensionHeartbeat();
 
             this.port.onMessage.addListener((msg) => {
-                if (this._isClosed) return;
+                if (this._isClosed || this._isPageCached) return;
 
                 if (msg.type === 'SYNC_STATE') {
                     this.isReady = Boolean(msg.isReady);
@@ -211,12 +242,17 @@ export class ChatWebSocket {
                 }
             });
 
-            this.port.onDisconnect.addListener(() => {
-                if (this._isClosed) return;
+            const port = this.port;
+            port.onDisconnect.addListener(() => {
+                this._stopExtensionHeartbeat();
+                if (this.port === port) this.port = null;
+                if (this._isClosed || this._isPageCached) return;
                 this.isReady = false;
                 if (this.onReadyChange) this.onReadyChange(false);
                 if (chrome?.runtime?.id) {
-                    setTimeout(() => {
+                    if (this._bridgeReconnectTimer) clearTimeout(this._bridgeReconnectTimer);
+                    this._bridgeReconnectTimer = setTimeout(() => {
+                        this._bridgeReconnectTimer = null;
                         if (!this._isClosed && chrome?.runtime?.id) this._connectExtensionBridge();
                     }, 3000);
                 }
@@ -225,6 +261,25 @@ export class ChatWebSocket {
             if (chrome?.runtime?.id) {
                 console.warn('[AVARA Bridge] Port connection waiting for extension:', err?.message || err);
             }
+        }
+    }
+
+    _startExtensionHeartbeat() {
+        this._stopExtensionHeartbeat();
+        const sendKeepalive = () => {
+            if (this._isClosed || !this.port) return;
+            try {
+                this.port.postMessage({ action: 'KEEPALIVE', sentAt: Date.now() });
+            } catch {}
+        };
+        sendKeepalive();
+        this._extensionHeartbeatTimer = setInterval(sendKeepalive, 15000);
+    }
+
+    _stopExtensionHeartbeat() {
+        if (this._extensionHeartbeatTimer) {
+            clearInterval(this._extensionHeartbeatTimer);
+            this._extensionHeartbeatTimer = null;
         }
     }
 
@@ -328,6 +383,13 @@ export class ChatWebSocket {
 
     close() {
         this._isClosed = true;
+        if (this._bridgeReconnectTimer) clearTimeout(this._bridgeReconnectTimer);
+        this._bridgeReconnectTimer = null;
+        if (isExtension && this._onExtensionPageShow) {
+            window.removeEventListener('pagehide', this._onExtensionPageHide);
+            window.removeEventListener('pageshow', this._onExtensionPageShow);
+        }
+        this._stopExtensionHeartbeat();
         if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
         if (this.port) {
             try { this.port.disconnect(); } catch {}
