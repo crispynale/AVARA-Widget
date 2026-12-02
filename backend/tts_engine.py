@@ -11,10 +11,62 @@ import edge_tts # type: ignore
 import logging
 import aiohttp # type: ignore
 import asyncio
+from contextvars import ContextVar
 import azure.cognitiveservices.speech as speechsdk # type: ignore
 from typing import Optional, AsyncGenerator, cast, Tuple, List
 
 logger = logging.getLogger(__name__)
+
+_EDGE_TTS_TRACE: ContextVar[Optional[dict]] = ContextVar("edge_tts_trace", default=None)
+
+
+def _install_edge_handshake_timing():
+    """Trace Edge-TTS WebSocket upgrade latency without changing its transport."""
+    original_ws_connect = aiohttp.ClientSession._ws_connect
+    if getattr(original_ws_connect, "_avara_edge_timing", False):
+        return
+
+    async def traced_ws_connect(session, url, *args, **kwargs):
+        trace = _EDGE_TTS_TRACE.get()
+        if not trace or "speech.platform.bing.com" not in str(url):
+            return await original_ws_connect(session, url, *args, **kwargs)
+
+        trace["handshake_attempts"] += 1
+        attempt = trace["handshake_attempts"]
+        started = time.perf_counter()
+        trace["handshake_started_at"] = started
+        logger.info(
+            "[TTS_TRACE] request=%s seq=%s event=edge_ws_handshake_start attempt=%s",
+            trace["request_id"], trace["seq"], attempt,
+        )
+        try:
+            result = await original_ws_connect(session, url, *args, **kwargs)
+        except Exception as error:
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            trace["handshake_completed_at"] = None
+            logger.warning(
+                "[TTS_TRACE] request=%s seq=%s event=edge_ws_handshake_failed "
+                "attempt=%s elapsed_ms=%.1f error_type=%s",
+                trace["request_id"], trace["seq"], attempt, elapsed_ms,
+                type(error).__name__,
+            )
+            raise
+
+        completed = time.perf_counter()
+        trace["handshake_completed_at"] = completed
+        logger.info(
+            "[TTS_TRACE] request=%s seq=%s event=edge_ws_handshake_complete "
+            "attempt=%s handshake_ms=%.1f",
+            trace["request_id"], trace["seq"], attempt, (completed - started) * 1000,
+        )
+        return result
+
+    traced_ws_connect._avara_edge_timing = True
+    aiohttp.ClientSession._ws_connect = traced_ws_connect
+
+
+_install_edge_handshake_timing()
+
 
 # Voice map for Azure (high quality)
 AZURE_VOICE_MAP = {
@@ -47,13 +99,29 @@ def detect_text_language(text: str, default_lang: str = "ru") -> str:
     return default_lang
 
 
+def clean_tts_text(text: str) -> str:
+    """Remove Markdown markup, links, bare URLs, and emoji before Edge-TTS."""
+    tick = chr(96)
+    code_block = tick * 3 + r"(?:[\w+-]+)?\s*([\s\S]*?)" + tick * 3
+    text = re.sub(code_block, r"\1", text)
+    inline_code = tick + "([^" + tick + "]*)" + tick
+    text = re.sub(inline_code, r"\1", text)
+    text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"(?:https?://|www\.)\S+", "", text)
+    text = re.sub(r"(?m)^\s{0,3}(?:#{1,6}\s*|>\s*|[-+*]\s+|\d+[.)]\s+)", "", text)
+    text = re.sub(r"[*_~]+", "", text)
+    text = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]+", "", text)
+    text = re.sub(r"\s+([,.:;!?])", r"\1", text)
+    text = re.sub(r"\s{2,}", " ", text).strip()
+    return text if re.search(r"[a-zA-Zа-яА-ЯёЁ0-9]", text) else ""
+
+
 class TTSEngine:
     def __init__(self, default_voice: str = "ru-RU-SvetlanaNeural"):
         self.default_voice = default_voice
         self._azure_speech_config = None
         self._az_params = {"key": "", "region": "", "voice": ""}
-        self._edge_lock = asyncio.Lock()
-        self._last_edge_done = 0.0
         self._edge_connector: Optional[aiohttp.TCPConnector] = None
 
     def _get_edge_connector(self) -> aiohttp.TCPConnector:
@@ -76,7 +144,10 @@ class TTSEngine:
         elevenlabs_key: Optional[str] = None,
         elevenlabs_voice_id: Optional[str] = None,
         azure_speech_key: Optional[str] = None,
-        azure_speech_region: Optional[str] = None
+        azure_speech_region: Optional[str] = None,
+        trace_id: Optional[str] = None,
+        sentence_index: Optional[int] = None,
+        first_audio_event: Optional[asyncio.Event] = None,
     ) -> AsyncGenerator[Tuple[bytes, List[dict], List[dict]], None]:
         """
         Generates TTS and yields binary chunks with optional visemes.
@@ -104,47 +175,97 @@ class TTSEngine:
             ):
                 yield chunk, visemes, blendshapes
         else:
-            # Edge-TTS
-            async for chunk, visemes in self._generate_edge_stream(clean_text, voice):
+            # Clean presentation-only markup only for Edge-TTS; preserve Azure/ElevenLabs behavior.
+            clean_text = clean_tts_text(clean_text)
+            if not clean_text:
+                return
+            async for chunk, visemes in self._generate_edge_stream(
+                clean_text, voice, trace_id=trace_id, sentence_index=sentence_index,
+                first_audio_event=first_audio_event,
+            ):
                 yield chunk, visemes, []
 
-    async def _generate_edge_stream(self, text: str, voice: Optional[str] = None) -> AsyncGenerator[Tuple[bytes, List[dict]], None]:
-        # Auto-detect language if no voice specified
+    async def _generate_edge_stream(
+        self,
+        text: str,
+        voice: Optional[str] = None,
+        trace_id: Optional[str] = None,
+        sentence_index: Optional[int] = None,
+        first_audio_event: Optional[asyncio.Event] = None,
+    ) -> AsyncGenerator[Tuple[bytes, List[dict]], None]:
         if not voice:
             lang = detect_text_language(text)
             voice = EDGE_VOICE_MAP.get(lang, self.default_voice)
-            logger.info(f"Edge-TTS auto-detected language: {lang}, voice: {voice}")
+            logger.info("Edge-TTS auto-detected language: %s, voice: %s", lang, voice)
 
-        MIN_EDGE_COOLDOWN = 0.8
+        started = time.perf_counter()
+        trace = {
+            "request_id": trace_id or "-",
+            "seq": sentence_index if sentence_index is not None else "-",
+            "handshake_attempts": 0,
+            "handshake_started_at": None,
+            "handshake_completed_at": None,
+        }
+        trace_token = _EDGE_TTS_TRACE.set(trace)
+        first_audio_at = None
+        audio_data = bytearray()
+        try:
+            logger.info(
+                "[TTS_TRACE] request=%s seq=%s event=edge_communicate_text "
+                "chars=%d voice=%s text=%r",
+                trace["request_id"], trace["seq"], len(text), voice, text,
+            )
+            communicate = edge_tts.Communicate(
+                text,
+                voice,
+                connector=self._get_edge_connector(),
+                connect_timeout=5,
+                receive_timeout=15,
+                max_retries=0,
+                retry_delay=0.5,
+            )
+            async for chunk in communicate.stream():
+                if chunk["type"] != "audio":
+                    continue
+                if first_audio_at is None:
+                    first_audio_at = time.perf_counter()
+                    if first_audio_event is not None:
+                        first_audio_event.set()
+                    trace["first_audio_at"] = first_audio_at
+                    hs_start = trace["handshake_started_at"]
+                    hs_end = trace["handshake_completed_at"]
+                    handshake_ms = (hs_end - hs_start) * 1000 if hs_start and hs_end else None
+                    after_handshake_ms = (first_audio_at - hs_end) * 1000 if hs_end else None
+                    logger.info(
+                        "[TTS_TRACE] request=%s seq=%s event=edge_first_audio "
+                        "total_ms=%.1f handshake_ms=%s after_handshake_ms=%s attempts=%d",
+                        trace["request_id"], trace["seq"], (first_audio_at - started) * 1000,
+                        f"{handshake_ms:.1f}" if handshake_ms is not None else "n/a",
+                        f"{after_handshake_ms:.1f}" if after_handshake_ms is not None else "n/a",
+                        trace["handshake_attempts"],
+                    )
+                audio_data.extend(chunk["data"])
 
-        # Serialize Edge-TTS WebSocket requests with self._edge_lock and a short cooldown
-        # so consecutive connections from the same IP don't trigger Microsoft's 1006 rate-limit.
-        # Uses persistent IPv4 TCPConnector + edge-tts's built-in retry & DRM refresh logic.
-        async with self._edge_lock:
-            elapsed = time.monotonic() - self._last_edge_done
-            if self._last_edge_done > 0 and elapsed < MIN_EDGE_COOLDOWN:
-                await asyncio.sleep(MIN_EDGE_COOLDOWN - elapsed)
-
-            try:
-                communicate = edge_tts.Communicate(
-                    text,
-                    voice,
-                    connector=self._get_edge_connector(),
-                    connect_timeout=5,
-                    receive_timeout=15,
-                    max_retries=2,
-                    retry_delay=0.5,
-                )
-                audio_data = b""
-                async for chunk in communicate.stream():
-                    if chunk["type"] == "audio":
-                        audio_data += chunk["data"]
-                self._last_edge_done = time.monotonic()
-                if audio_data:
-                    yield audio_data, []
-            except Exception as e:
-                self._last_edge_done = time.monotonic()
-                logger.error(f"Error generating Edge TTS: {e}")
+            if not audio_data:
+                raise RuntimeError("Edge-TTS returned no audio bytes")
+            ready_at = time.perf_counter()
+            logger.info(
+                "[TTS_TRACE] request=%s seq=%s event=edge_audio_ready elapsed_ms=%.1f bytes=%d",
+                trace["request_id"], trace["seq"], (ready_at - started) * 1000, len(audio_data),
+            )
+            yield bytes(audio_data), []
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.error(
+                "[TTS_TRACE] request=%s seq=%s event=edge_error elapsed_ms=%.1f error_type=%s "
+                "detail=reported_once_by_request_worker",
+                trace["request_id"], trace["seq"], (time.perf_counter() - started) * 1000,
+                type(error).__name__,
+            )
+            raise
+        finally:
+            _EDGE_TTS_TRACE.reset(trace_token)
 
     async def _generate_elevenlabs_stream(self, text: str, api_key: str, voice_id: str) -> AsyncGenerator[Tuple[bytes, List[dict]], None]:
         url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream"

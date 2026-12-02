@@ -1,7 +1,10 @@
 import asyncio
 import json
 import logging
+import importlib.metadata
+import sys
 import time
+from dataclasses import dataclass, field
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File, Form # type: ignore
 from fastapi.middleware.cors import CORSMiddleware # type: ignore
 import uvicorn # type: ignore
@@ -17,6 +20,19 @@ import base64
 import azure.cognitiveservices.speech as speechsdk # type: ignore
 from tts_engine import TTSEngine # type: ignore
 import re
+
+
+
+@dataclass
+class EdgeResult:
+    seq: Optional[int]
+    audio_parts: list = field(default_factory=list)
+    error: Optional[BaseException] = None
+    attempts: int = 0
+    queued_at: float = 0.0
+    completed_at: float = 0.0
+    stage: str = "primary"
+
 
 def strip_markdown_links_for_tts(text: str) -> str:
     """
@@ -53,6 +69,138 @@ def strip_markdown_links_for_tts(text: str) -> str:
     if not re.search(r'[a-zA-Zа-яА-ЯёЁ0-9]', text):
         return ""
     return text
+
+
+TTS_MAX_CHARS = 180
+TTS_MIN_FRAGMENT_CHARS = 18
+EDGE_TTS_TROUBLESHOOTING_URL = "https://github.com/rany2/edge-tts/blob/master/TROUBLESHOOTING.md"
+
+
+def _tts_brackets_balanced(text: str) -> bool:
+    return text.count("[") <= text.count("]") and text.count("(") <= text.count(")")
+
+
+def _is_numeric_punctuation(text: str, index: int) -> bool:
+    return (
+        0 < index < len(text) - 1
+        and text[index] in ",.:"
+        and text[index - 1].isdigit()
+        and text[index + 1].isdigit()
+    )
+
+
+def _is_abbreviation_period(text: str, index: int) -> bool:
+    if index < 0 or index >= len(text) or text[index] != ".":
+        return False
+    before = text[:index + 1].lower()
+    return re.search(
+        r"(?:\bт\.е|\bт\.д|\bт\.п|\bт\.к|\bг|\bул|\bим|\bстр|\bрис|\bмлн|\bтыс|\bруб|\bкоп|\bдр|\bсм|\bмин|\bсек)\.$",
+        before,
+    ) is not None
+
+
+def _safe_tts_boundary(text: str, position: int, punctuation: Optional[str] = None) -> bool:
+    if punctuation in (",", ".", ":") and _is_numeric_punctuation(text, position - 1):
+        return False
+    if punctuation == "." and _is_abbreviation_period(text, position - 1):
+        return False
+    # Avoid leaving a bare number at the end of a chunk where its unit/context follows.
+    left = text[:position].rstrip()
+    if re.search(r"\b\d+(?:[,.]\d+)?$", left):
+        return False
+    return _tts_brackets_balanced(text[:position])
+
+
+def _tts_natural_cut(text: str, max_chars: int = TTS_MAX_CHARS) -> int:
+    window = text[:max_chars + 1]
+    punctuation = [
+        match.end() for match in re.finditer(r"[,;:\n]", window)
+        if match.end() >= min(60, max_chars)
+        and _safe_tts_boundary(text, match.end(), match.group(0)[-1])
+    ]
+    if punctuation:
+        return punctuation[-1]
+    spaces = [
+        match.end() for match in re.finditer(r"\s+", window)
+        if match.end() >= min(60, max_chars)
+        and _safe_tts_boundary(text, match.end())
+    ]
+    if spaces:
+        return spaces[-1]
+    # If the preferred boundary is unavailable, choose any safe whitespace
+    # before the size limit instead of cutting through a word.
+    fallback_spaces = [
+        match.end() for match in re.finditer(r"\s+", window)
+        if _safe_tts_boundary(text, match.end())
+    ]
+    if fallback_spaces:
+        return fallback_spaces[-1]
+    hard_cut = min(max_chars, len(text))
+    return hard_cut if _safe_tts_boundary(text, hard_cut) else 0
+
+
+def take_tts_chunks(buffer: str, *, final: bool = False, max_chars: int = TTS_MAX_CHARS, first_chunk_min_chars: int = 0):
+    """Emit completed sentences early and split long text at safe readable boundaries."""
+    chunks = []
+    remaining = buffer
+    while remaining.strip():
+        boundary_end = None
+        for match in re.finditer(r"[.!?]+(?=\s|$)|\n+", remaining):
+            candidate_source = remaining[:match.end()]
+            last_punctuation = match.end() - 1
+            if _is_numeric_punctuation(remaining, last_punctuation):
+                continue
+            if match.group(0).endswith(".") and _is_abbreviation_period(remaining, last_punctuation):
+                continue
+            if not _tts_brackets_balanced(candidate_source):
+                continue
+            candidate = candidate_source.strip()
+            if re.fullmatch(r"\d+\.", candidate) or re.search(r"\bт\.е\.$", candidate, re.IGNORECASE):
+                continue
+            minimum = max(TTS_MIN_FRAGMENT_CHARS, first_chunk_min_chars if not chunks else 0)
+            if len(candidate) >= minimum:
+                boundary_end = match.end()
+                break
+
+        if not chunks and first_chunk_min_chars and not final:
+            early_comma_end = None
+            for match in re.finditer(r",\s*", remaining):
+                if match.end() >= first_chunk_min_chars and _safe_tts_boundary(remaining, match.end(), ","):
+                    early_comma_end = match.end()
+                    break
+            if early_comma_end is not None and (boundary_end is None or early_comma_end < boundary_end):
+                boundary_end = early_comma_end
+
+        if boundary_end is not None:
+            if boundary_end > max_chars:
+                cut = _tts_natural_cut(remaining, max_chars)
+                if cut:
+                    chunks.append(remaining[:cut].strip())
+                    remaining = remaining[cut:].lstrip()
+                    continue
+            else:
+                chunks.append(remaining[:boundary_end].strip())
+                remaining = remaining[boundary_end:].lstrip()
+                continue
+
+        if len(remaining) <= max_chars and not final:
+            break
+        if len(remaining) > max_chars:
+            cut = _tts_natural_cut(remaining, max_chars)
+            if not cut:
+                if final:
+                    chunks.append(remaining.strip())
+                    remaining = ""
+                    continue
+                break
+            chunks.append(remaining[:cut].strip())
+            remaining = remaining[cut:].lstrip()
+            continue
+        if final and remaining.strip():
+            chunks.append(remaining.strip())
+            remaining = ""
+    return chunks, remaining
+
 from dotenv import load_dotenv
 
 # Load secrets from .env file
@@ -69,8 +217,70 @@ logging.getLogger("faiss").setLevel(logging.WARNING)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+logger.info(
+    "[TTS_TRACE] event=backend_runtime python=%r server_file=%r "
+    "edge_tts_version=%s sys_prefix=%r",
+    sys.executable, os.path.abspath(__file__),
+    importlib.metadata.version("edge-tts"), sys.prefix,
+)
+
+
+def _read_nonnegative_env_int(name: str, default: int, *, minimum: int = 0) -> int:
+    try:
+        return max(minimum, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        logger.warning("Invalid %s value; using %d", name, default)
+        return default
+
+
+EDGE_TTS_WORKERS = _read_nonnegative_env_int("EDGE_TTS_WORKERS", 2, minimum=1)
+EDGE_TTS_CONNECTION_LIMIT = asyncio.Semaphore(EDGE_TTS_WORKERS)
+EDGE_TTS_STAGGER_MS = _read_nonnegative_env_int("EDGE_TTS_STAGGER_MS", 0)
+EDGE_TTS_FALLBACK_VOICE = os.getenv("EDGE_TTS_FALLBACK_VOICE", "primary").strip()
+_EDGE_ACTIVE_SYNTHESES = 0
+
+def _split_edge_recovery_text(text: str) -> Optional[tuple[str, str]]:
+    """Split near the midpoint, preferring a comma boundary, then a word boundary."""
+    clean = text.strip()
+    if len(clean) < 2:
+        return None
+    midpoint = len(clean) // 2
+    commas = [
+        m.end() for m in re.finditer(r",\s*", clean)
+        if not _is_numeric_punctuation(clean, m.start())
+        and _safe_tts_boundary(clean, m.end(), ",")
+    ]
+    boundary = min(commas, key=lambda pos: abs(pos - midpoint)) if commas else None
+    if boundary is None or boundary <= 0 or boundary >= len(clean):
+        spaces = [
+            m.end() for m in re.finditer(r"\s+", clean)
+            if _safe_tts_boundary(clean, m.end())
+        ]
+        if not spaces:
+            return None
+        boundary = min(spaces, key=lambda pos: abs(pos - midpoint))
+    left, right = clean[:boundary].strip(), clean[boundary:].strip()
+    return (left, right) if left and right else None
+
 
 app = FastAPI(title="AI Avatar Web Backend")
+
+_event_loop_lag_task: Optional[asyncio.Task] = None
+
+
+async def _monitor_event_loop_lag(interval_s: float = 0.1, warn_after_ms: float = 200.0) -> None:
+    loop = asyncio.get_running_loop()
+    expected_wakeup = loop.time() + interval_s
+    while True:
+        await asyncio.sleep(max(0.0, expected_wakeup - loop.time()))
+        actual_wakeup = loop.time()
+        lag_ms = max(0.0, (actual_wakeup - expected_wakeup) * 1000)
+        if lag_ms > warn_after_ms:
+            logger.warning(
+                "[TTS_TRACE] event=event_loop_lag lag_ms=%.1f threshold_ms=%.0f",
+                lag_ms, warn_after_ms,
+            )
+        expected_wakeup = actual_wakeup + interval_s
 
 # We must allow the React Vite dev server (usually localhost:5173 or 5174)
 app.add_middleware(
@@ -108,10 +318,35 @@ def unload_whisper():
 
 @app.on_event("startup")
 async def on_startup_prewarm():
-    """
-    Pre-warms the default Whisper STT model and semantic router in a background thread
-    so the first user interaction has zero cold-start delay.
-    """
+    global _event_loop_lag_task
+    if _event_loop_lag_task is None or _event_loop_lag_task.done():
+        _event_loop_lag_task = asyncio.create_task(
+            _monitor_event_loop_lag(), name="event-loop-lag-monitor",
+        )
+    warm_started = time.perf_counter()
+
+    async def _warm_edge_tts():
+        audio_bytes = 0
+        async for audio, _, _ in tts_engine.generate_audio_stream(
+            "Проверка голоса.", engine="edge-tts", voice="ru-RU-SvetlanaNeural",
+            trace_id="startup", sentence_index=0,
+        ):
+            audio_bytes += len(audio)
+        return audio_bytes
+
+    try:
+        warm_audio_bytes = await asyncio.wait_for(_warm_edge_tts(), timeout=10)
+        logger.info(
+            "[TTS_TRACE] event=edge_warmup_complete audio_bytes=%d elapsed_ms=%.1f",
+            warm_audio_bytes, (time.perf_counter() - warm_started) * 1000,
+        )
+    except Exception as error:
+        logger.warning(
+            "[TTS_TRACE] event=edge_warmup_failed elapsed_ms=%.1f error=%s: %s",
+            (time.perf_counter() - warm_started) * 1000, type(error).__name__, error,
+        )
+
+    # Keep the existing Whisper STT and intent-router warmup in the background.
     def _warmup():
         try:
             logger.info("[Prewarm] Warming up default Whisper STT model...")
@@ -129,6 +364,18 @@ async def on_startup_prewarm():
             logger.warning(f"[Prewarm] Intent router warmup skipped: {e}")
 
     asyncio.create_task(asyncio.to_thread(_warmup))
+
+
+@app.on_event("shutdown")
+async def stop_event_loop_lag_monitor():
+    global _event_loop_lag_task
+    if _event_loop_lag_task is not None:
+        _event_loop_lag_task.cancel()
+        try:
+            await _event_loop_lag_task
+        except asyncio.CancelledError:
+            pass
+        _event_loop_lag_task = None
 
 @app.get("/status")
 async def read_status():
@@ -677,6 +924,8 @@ async def prompt_handler(body: dict):
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     logger.info("New WebSocket connection established")
+    session_audio_skips = 0
+    session_tts_recovery_counts = {"primary_attempts": 0, "fallback_attempts": 0, "split_attempts": 0, "primary_success": 0, "fallback_success": 0, "split_success": 0, "audio_skip": 0}
     
     # Hint current_task as an Optional asyncio Task
     current_task: Optional[asyncio.Task[Any]] = None
@@ -684,6 +933,13 @@ async def websocket_endpoint(websocket: WebSocket):
     async def run_query(q_data):
         try:
             start_time = time.perf_counter()
+            request_id = q_data.get("request_id") or f"server-{time.time_ns()}"
+            edge_error_detail_logged = False
+            edge_error_active_counts = []
+            logger.info(
+                "[TTS_TRACE] request=%s event=query_start session_audio_skips=%d",
+                request_id, session_audio_skips,
+            )
             user_text = q_data.get("text", "")
             settings = q_data.get("settings", {})
             is_proactive = q_data.get("isProactive", False)
@@ -762,24 +1018,290 @@ async def websocket_endpoint(websocket: WebSocket):
 
             chunks_spoken_count = 0
 
-            # Ordered async TTS pipeline: synthesize chunks concurrently without
-            # blocking LLM token streaming, while sending audio in strict FIFO order.
+            # Edge-TTS pipeline: configurable concurrent workers, one ordered WebSocket sender.
+            edge_mode = (tts_mode == "edge-tts")
+            edge_jobs: asyncio.Queue = asyncio.Queue()
+            edge_results: asyncio.Queue = asyncio.Queue()
+            edge_worker_count = EDGE_TTS_WORKERS
+            edge_worker_tasks: list[asyncio.Task] = []
+            edge_sender_task: Optional[asyncio.Task] = None
             tts_queue: asyncio.Queue = asyncio.Queue()
             pending_tts_tasks: list[asyncio.Task] = []
+            edge_seq = 0
 
-            async def _synthesize_tts_chunk(text_to_speak: str):
+            async def _synthesize_tts_chunk(text_to_speak: str, seq: Optional[int] = None, voice_override: Optional[str] = None, first_audio_event: Optional[asyncio.Event] = None):
                 results = []
                 stream = tts_engine.generate_audio_stream(
-                    text_to_speak, engine=tts_mode, voice=selected_voice,
+                    text_to_speak, engine=tts_mode, voice=(voice_override or selected_voice),
                     elevenlabs_key=settings.get("elevenlabsKey"),
                     elevenlabs_voice_id=settings.get("elevenlabsVoiceId"),
                     azure_speech_key=settings.get("azureSpeechKey"),
                     azure_speech_region=settings.get("azureSpeechRegion"),
+                    trace_id=request_id if edge_mode else None,
+                    sentence_index=seq if edge_mode else None,
+                    first_audio_event=first_audio_event if edge_mode else None,
                 )
                 async for chunk, visemes, blendshapes in stream:
-                    b64 = base64.b64encode(chunk).decode('utf-8')
+                    b64 = base64.b64encode(chunk).decode("utf-8")
                     results.append((b64, visemes, blendshapes))
                 return results
+
+            async def _synthesize_with_deadlines(text_to_speak: str, seq: int, voice: str):
+                async with EDGE_TTS_CONNECTION_LIMIT:
+                    return await _synthesize_with_deadlines_limited(text_to_speak, seq, voice)
+
+            async def _synthesize_with_deadlines_limited(text_to_speak: str, seq: int, voice: str):
+                global _EDGE_ACTIVE_SYNTHESES
+                _EDGE_ACTIVE_SYNTHESES += 1
+                first_audio_event = asyncio.Event()
+                started = time.perf_counter()
+                total_timeout = max(25.0, 0.25 * len(text_to_speak))
+                synth_task = asyncio.create_task(
+                    _synthesize_tts_chunk(text_to_speak, seq, voice, first_audio_event)
+                )
+                first_audio_task = asyncio.create_task(first_audio_event.wait())
+                try:
+                    done, _ = await asyncio.wait(
+                        {synth_task, first_audio_task}, timeout=10.0,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if not done:
+                        raise asyncio.TimeoutError("No first audio byte within 10 seconds")
+                    if synth_task in done:
+                        return await synth_task
+                    elapsed = time.perf_counter() - started
+                    return await asyncio.wait_for(synth_task, timeout=max(0.01, total_timeout - elapsed))
+                except BaseException as error:
+                    try:
+                        setattr(error, "edge_active_connections", _EDGE_ACTIVE_SYNTHESES)
+                    except Exception:
+                        pass
+                    for task in (synth_task, first_audio_task):
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(synth_task, first_audio_task, return_exceptions=True)
+                    raise
+                finally:
+                    _EDGE_ACTIVE_SYNTHESES = max(0, _EDGE_ACTIVE_SYNTHESES - 1)
+
+            async def edge_worker(worker_id: int):
+                nonlocal edge_error_detail_logged
+                stagger_seconds = worker_id * EDGE_TTS_STAGGER_MS / 1000
+                if stagger_seconds:
+                    logger.info(
+                        "[TTS_TRACE] request=%s event=edge_worker_stagger "
+                        "worker=%d delay_ms=%d",
+                        request_id, worker_id, int(stagger_seconds * 1000),
+                    )
+                    await asyncio.sleep(stagger_seconds)
+                while True:
+                    job = await edge_jobs.get()
+                    try:
+                        if job is None:
+                            await edge_results.put(EdgeResult(seq=None))
+                            return
+                        seq, text_to_speak, queued_at = job
+                        logger.info(
+                            "[TTS_TRACE] request=%s seq=%d event=edge_worker_start "
+                            "worker=%d queue_wait_ms=%.1f chars=%d text=%r",
+                            request_id, seq, worker_id, (time.perf_counter() - queued_at) * 1000,
+                            len(text_to_speak), text_to_speak,
+                        )
+                        attempts = 0
+                        last_error = None
+                        chunks_list = []
+                        stage = "primary"
+                        parts_for_send = []
+                        voice = selected_voice
+                        # Retries deliberately keep the primary voice for this response.
+                        fallback_voice = selected_voice
+                        recovery_plan = [("primary", text_to_speak, selected_voice, 0.0)]
+                        recovery_plan.extend(
+                            ("fallback_voice", text_to_speak, fallback_voice, 0.4)
+                            for _ in range(2)
+                        )
+                        split_parts = _split_edge_recovery_text(text_to_speak)
+                        if split_parts:
+                            recovery_plan.append(("split", split_parts, selected_voice, 0.0))
+
+                        for stage_name, payload, stage_voice, retry_delay in recovery_plan:
+                            stage = stage_name
+                            if retry_delay:
+                                await asyncio.sleep(retry_delay)
+                            if stage_name == "split":
+                                session_tts_recovery_counts["split_attempts"] += 1
+                                produced = []
+                                try:
+                                    for part_index, part_text in enumerate(payload):
+                                        attempts += 1
+                                        part_audio = await _synthesize_with_deadlines(part_text, seq, stage_voice)
+                                        if not part_audio:
+                                            raise RuntimeError("Edge-TTS returned no audio for split part")
+                                        produced.extend((a, v, b, part_index, 2) for a, v, b in part_audio)
+                                    parts_for_send = produced
+                                    last_error = None
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception as error:
+                                    last_error = error
+                                    active_at_error = getattr(error, "edge_active_connections", _EDGE_ACTIVE_SYNTHESES)
+                                    edge_error_active_counts.append({"seq": seq, "stage": "split", "active": active_at_error})
+                                    logger.warning(
+                                        "[TTS_TRACE] request=%s seq=%d event=edge_recovery_failed "
+                                        "stage=split error_type=%s active_edge_connections=%d",
+                                        request_id, seq, type(error).__name__,
+                                        getattr(error, "edge_active_connections", _EDGE_ACTIVE_SYNTHESES),
+                                    )
+                                    continue
+                            else:
+                                attempts += 1
+                                session_tts_recovery_counts["primary_attempts" if stage_name == "primary" else "fallback_attempts"] += 1
+                                attempt_started = time.perf_counter()
+                                voice = stage_voice
+                                logger.info(
+                                    "[TTS_TRACE] request=%s seq=%d event=edge_synthesis_start "
+                                    "stage=%s attempt=%d first_audio_timeout_s=10 total_timeout_s=%.1f voice=%s",
+                                    request_id, seq, stage_name, attempts,
+                                    max(25.0, 0.25 * len(text_to_speak)), voice,
+                                )
+                                try:
+                                    chunks_list = await _synthesize_with_deadlines(text_to_speak, seq, voice)
+                                    if not chunks_list:
+                                        raise RuntimeError("Edge-TTS returned no audio")
+                                    parts_for_send = [(a, v, b, 0, 1) for a, v, b in chunks_list]
+                                    last_error = None
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception as error:
+                                    last_error = error
+                                    active_at_error = getattr(error, "edge_active_connections", _EDGE_ACTIVE_SYNTHESES)
+                                    edge_error_active_counts.append({"seq": seq, "stage": stage_name, "active": active_at_error})
+                                    if not edge_error_detail_logged:
+                                        edge_error_detail_logged = True
+                                        error_detail = str(error).strip() or type(error).__name__
+                                        if EDGE_TTS_TROUBLESHOOTING_URL not in error_detail:
+                                            error_detail = f"{error_detail} troubleshooting={EDGE_TTS_TROUBLESHOOTING_URL}"
+                                        logger.error(
+                                            "[TTS_TRACE] request=%s seq=%d event=edge_error_detail "
+                                            "stage=%s text=%r error_type=%s active_edge_connections=%d error=%s",
+                                            request_id, seq, stage_name, text_to_speak,
+                                            type(error).__name__,
+                                            getattr(error, "edge_active_connections", _EDGE_ACTIVE_SYNTHESES),
+                                            error_detail,
+                                        )
+                                    else:
+                                        logger.warning(
+                                            "[TTS_TRACE] request=%s seq=%d event=edge_recovery_failed "
+                                            "stage=%s elapsed_ms=%.1f error_type=%s active_edge_connections=%d",
+                                            request_id, seq, stage_name,
+                                            (time.perf_counter() - attempt_started) * 1000,
+                                            type(error).__name__,
+                                            getattr(error, "edge_active_connections", _EDGE_ACTIVE_SYNTHESES),
+                                        )
+                                    continue
+
+                            if last_error is None:
+                                if stage_name == "split":
+                                    session_tts_recovery_counts["split_success"] += 1
+                                else:
+                                    session_tts_recovery_counts["primary_success" if stage_name == "primary" else "fallback_success"] += 1
+                                logger.info(
+                                    "[TTS_TRACE] request=%s seq=%d event=edge_recovery_success "
+                                    "stage=%s attempts=%d voice=%s part_count=%d",
+                                    request_id, seq, stage_name, attempts, stage_voice,
+                                    max((item[4] for item in parts_for_send), default=1),
+                                )
+                                break
+                        await edge_results.put(EdgeResult(
+                            seq=seq, audio_parts=parts_for_send if last_error is None else [],
+                            error=last_error, attempts=attempts, queued_at=queued_at,
+                            completed_at=time.perf_counter(), stage=stage,
+                        ))
+                    finally:
+                        edge_jobs.task_done()
+
+            async def send_edge_results():
+                nonlocal session_audio_skips
+                next_seq = 1
+                done_workers = 0
+                pending_results: dict[int, EdgeResult] = {}
+                try:
+                    while done_workers < edge_worker_count:
+                        result: EdgeResult = await edge_results.get()
+                        if result.seq is None:
+                            done_workers += 1
+                            continue
+                        pending_results[result.seq] = result
+                        while next_seq in pending_results:
+                            ordered = pending_results.pop(next_seq)
+                            send_error = ordered.error
+                            if send_error is None:
+                                try:
+                                    for b64, visemes, blendshapes, part_index, part_count in ordered.audio_parts:
+                                        sent_at = time.time()
+                                        send_started = time.perf_counter()
+                                        await websocket.send_json({
+                                            "type": "audio_chunk", "audio": b64,
+                                            "visemes": visemes, "blendshapeGroups": blendshapes,
+                                            "requestId": request_id, "seq": next_seq,
+                                            "partIndex": part_index, "partCount": part_count,
+                                            "sentenceIndex": next_seq, "serverSentAtMs": int(sent_at * 1000),
+                                            "isProactive": is_proactive,
+                                        })
+                                        logger.info(
+                                            "[TTS_TRACE] request=%s seq=%d event=server_audio_sent "
+                                            "stage=%s part=%d/%d attempts=%d send_ms=%.1f "
+                                            "queue_to_send_ms=%.1f synthesis_to_send_ms=%.1f",
+                                            request_id, next_seq, ordered.stage, part_index + 1, part_count,
+                                            ordered.attempts, (time.perf_counter() - send_started) * 1000,
+                                            (time.perf_counter() - ordered.queued_at) * 1000,
+                                            (time.perf_counter() - ordered.completed_at) * 1000,
+                                        )
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception as error:
+                                    send_error = error
+                                    logger.exception(
+                                        "[TTS_TRACE] request=%s seq=%d event=audio_send_failed",
+                                        request_id, next_seq,
+                                    )
+                            if send_error is not None:
+                                session_audio_skips += 1
+                                session_tts_recovery_counts["audio_skip"] += 1
+                                reason = str(send_error).strip() or type(send_error).__name__
+                                try:
+                                    await websocket.send_json({
+                                        "type": "audio_skip", "requestId": request_id,
+                                        "seq": next_seq, "attempts": ordered.attempts,
+                                        "reason": reason, "isProactive": is_proactive,
+                                    })
+                                    logger.warning(
+                                        "[TTS_TRACE] request=%s seq=%d event=audio_skip attempts=%d "
+                                        "session_audio_skips=%d reason_type=%s",
+                                        request_id, next_seq, ordered.attempts, session_audio_skips,
+                                        type(send_error).__name__,
+                                    )
+                                except asyncio.CancelledError:
+                                    raise
+                                except Exception:
+                                    logger.exception(
+                                        "[TTS_TRACE] request=%s seq=%d event=audio_skip_send_failed",
+                                        request_id, next_seq,
+                                    )
+                            next_seq += 1
+                finally:
+                    logger.info(
+                        "[TTS_TRACE] request=%s event=tts_recovery_session_counts counts=%s "
+                        "active_edge_connections_by_error=%s",
+                        request_id, session_tts_recovery_counts, edge_error_active_counts,
+                    )
+                    try:
+                        await websocket.send_json({
+                            "type": "audio_done", "requestId": request_id,
+                            "lastSeq": edge_seq, "isProactive": is_proactive,
+                        })
+                    except Exception:
+                        logger.exception("[TTS_TRACE] request=%s event=audio_done_send_failed", request_id)
 
             async def _tts_sender():
                 while True:
@@ -793,19 +1315,38 @@ async def websocket_endpoint(websocket: WebSocket):
                                 "type": "audio_chunk",
                                 "audio": b64,
                                 "visemes": visemes,
-                                "blendshapeGroups": blendshapes
+                                "blendshapeGroups": blendshapes,
                             })
                     except asyncio.CancelledError:
                         raise
-                    except Exception as e:
-                        logger.error(f"TTS sender chunk error: {e}")
+                    except Exception as error:
+                        logger.error("TTS sender chunk error: %s", error)
 
-            tts_sender_task = asyncio.create_task(_tts_sender())
+            if edge_mode:
+                edge_worker_tasks = [
+                    asyncio.create_task(edge_worker(worker_id))
+                    for worker_id in range(edge_worker_count)
+                ]
+                edge_sender_task = asyncio.create_task(send_edge_results())
+                tts_sender_task = None
+            else:
+                tts_sender_task = asyncio.create_task(_tts_sender())
 
             def _enqueue_tts(text_to_speak: str):
-                t = asyncio.create_task(_synthesize_tts_chunk(text_to_speak))
-                pending_tts_tasks.append(t)
-                tts_queue.put_nowait(t)
+                nonlocal edge_seq
+                if edge_mode:
+                    edge_seq += 1
+                    queued_at = time.perf_counter()
+                    edge_jobs.put_nowait((edge_seq, text_to_speak, queued_at))
+                    logger.info(
+                        "[TTS_TRACE] request=%s seq=%d event=edge_queued chars=%d "
+                        "queue_depth=%d queued_text=%r",
+                        request_id, edge_seq, len(text_to_speak), edge_jobs.qsize(), text_to_speak,
+                    )
+                    return
+                task = asyncio.create_task(_synthesize_tts_chunk(text_to_speak))
+                pending_tts_tasks.append(task)
+                tts_queue.put_nowait(task)
 
             try:
                 async for token in generator:
@@ -825,90 +1366,134 @@ async def websocket_endpoint(websocket: WebSocket):
                     display = re.sub(r"\*\w*$", "", display) # Hide partial tag
                     await websocket.send_json({"type": "text_replace", "text": display, "isProactive": is_proactive})
 
-                    # Sentence TTS logic: only split when punctuation is encountered and not in the middle of a link/bracket
                     has_unclosed_link = (
-                        sentence_buffer.count('[') > sentence_buffer.count(']') or
-                        sentence_buffer.count('(') > sentence_buffer.count(')') or
-                        sentence_buffer.count('\u3010') > sentence_buffer.count('\u3011') or  # 【 】 OpenAI citations
-                        bool(re.search(r'https?://\S*$|www\.\S*$', sentence_buffer))  # mid-URL
+                        sentence_buffer.count("[") > sentence_buffer.count("]") or
+                        sentence_buffer.count("(") > sentence_buffer.count(")") or
+                        sentence_buffer.count("\u3010") > sentence_buffer.count("\u3011") or
+                        bool(re.search(r"https?://\S*$|www\.\S*$", sentence_buffer))
                     )
-                    # Sentence TTS logic:
-                    # - For edge-tts: buffer up to 500 chars so normal replies go in a single
-                    #   Edge-TTS WebSocket connection (avoids Microsoft's 1006 rate-limit on rapid chunks).
-                    # - For paid engines (Azure / ElevenLabs): split per sentence (8 / 55 chars).
-                    use_single_edge_batch = (tts_mode == "edge-tts")
+                    if edge_mode:
+                        if not has_unclosed_link:
+                            ready_chunks, sentence_buffer = take_tts_chunks(
+                                sentence_buffer, final=False, max_chars=TTS_MAX_CHARS,
+                                first_chunk_min_chars=25 if chunks_spoken_count == 0 else 0,
+                            )
+                            for ready_text in ready_chunks:
+                                cleaned = strip_markdown_links_for_tts(ready_text)
+                                if cleaned:
+                                    chunks_spoken_count += 1
+                                    _enqueue_tts(cleaned)
+                        continue
+
+                    # Preserve the existing short sentence behavior for Azure and ElevenLabs.
                     should_try_split = (
                         not has_unclosed_link
-                        and any(p in token_str for p in ".!?\n")
-                        and (not use_single_edge_batch or len(sentence_buffer) >= 500)
+                        and any(punctuation in token_str for punctuation in ".!?\n")
                     )
                     if should_try_split:
-                        # Mask URLs/citations/numbers before splitting to avoid cutting inside them
                         _masked = sentence_buffer
-                        _ph = {}
-                        _idx = 0
+                        _placeholders = {}
+                        _placeholder_index = 0
                         split_mask_patterns = (
-                            r'\u3010[^\u3011]*\u3011',
-                            r'!?\[[^\]]*\]\([^)]*\)',
-                            r'https?://\S+',
-                            r'www\.\S+',
-                            r'\b\d+\.\d+\b',          # Decimal numbers like 2.0, 3.14
-                            r'(?:^|\s)\d+\.(?=\s|$)',  # List numbers like 1. , 2. 
+                            r"\u3010[^\u3011]*\u3011",
+                            r"!?\[[^\]]*\]\([^)]*\)",
+                            r"https?://\S+",
+                            r"www\.\S+",
+                            r"\b\d+\.\d+\b",
+                            r"(?:^|\s)\d+\.(?=\s|$)",
                         )
-                        for _pat in split_mask_patterns:
-                            for _m in list(re.finditer(_pat, _masked)):
-                                _k = f'\x00S{_idx}\x00'
-                                _ph[_k] = _m.group(0)
-                                _masked = _masked.replace(_m.group(0), _k, 1)
-                                _idx += 1
-                        parts = re.split(r'([.!?\n]+)', _masked)
-                        # We need at least [content, punctuation, remainder]
+                        for pattern in split_mask_patterns:
+                            for match in list(re.finditer(pattern, _masked)):
+                                key = f"\x00S{_placeholder_index}\x00"
+                                _placeholders[key] = match.group(0)
+                                _masked = _masked.replace(match.group(0), key, 1)
+                                _placeholder_index += 1
+                        parts = re.split(r"([.!?\n]+)", _masked)
                         if len(parts) > 2:
-                            to_speak_candidate = (parts[0] + parts[1]).strip()
-                            # Smart chunking threshold:
-                            # Edge-TTS: Microsoft rate-limits rapid consecutive WebSocket handshakes
-                            # from the same IP (close code 1006). Accumulate up to 500 chars so normal
-                            # responses go in ONE reliable Edge-TTS call instead of colliding.
-                            # Paid engines (Azure / ElevenLabs): keep fast 8 / 55 char chunking.
-                            if use_single_edge_batch:
-                                min_len = 500
-                            else:
-                                min_len = 8 if chunks_spoken_count == 0 else 55
-                            if len(to_speak_candidate) >= min_len or not parts[2].strip():
-                                to_speak_raw = (parts[0] + parts[1])
+                            candidate = (parts[0] + parts[1]).strip()
+                            min_len = 8 if chunks_spoken_count == 0 else 55
+                            if len(candidate) >= min_len or not parts[2].strip():
+                                speak_raw = parts[0] + parts[1]
                                 remainder_raw = "".join(parts[2:])
-                                for _k, _v in _ph.items():
-                                    to_speak_raw = to_speak_raw.replace(_k, _v)
-                                    remainder_raw = remainder_raw.replace(_k, _v)
-                                to_speak = to_speak_raw.strip()
+                                for key, value in _placeholders.items():
+                                    speak_raw = speak_raw.replace(key, value)
+                                    remainder_raw = remainder_raw.replace(key, value)
+                                to_speak = speak_raw.strip()
                                 sentence_buffer = remainder_raw
-                                
-                                tts_text = ""
-                                if to_speak:
-                                    tts_text = strip_markdown_links_for_tts(to_speak)
-                                    if tts_text:
-                                        chunks_spoken_count += 1
-                                if tts_text:
-                                    _enqueue_tts(tts_text)
+                                cleaned = strip_markdown_links_for_tts(to_speak)
+                                if cleaned:
+                                    chunks_spoken_count += 1
+                                    _enqueue_tts(cleaned)
 
-                # Final flush of sentence buffer
-                final_tts_text = strip_markdown_links_for_tts(sentence_buffer.strip())
-                if final_tts_text:
-                    _enqueue_tts(final_tts_text)
+                llm_done_at = time.perf_counter()
+                logger.info(
+                    "[TTS_TRACE] request=%s event=llm_done elapsed_ms=%.1f",
+                    request_id, (llm_done_at - start_llm) * 1000,
+                )
 
-                # Signal end of TTS stream and wait for all audio chunks to finish sending in order
-                tts_queue.put_nowait(None)
-                await tts_sender_task
+                if edge_mode:
+                    final_chunks, _ = take_tts_chunks(
+                        sentence_buffer.strip(), final=True, max_chars=TTS_MAX_CHARS,
+                    )
+                    for final_text in final_chunks:
+                        cleaned = strip_markdown_links_for_tts(final_text)
+                        if cleaned:
+                            chunks_spoken_count += 1
+                            _enqueue_tts(cleaned)
+                    for _ in range(edge_worker_count):
+                        edge_jobs.put_nowait(None)
+                    await asyncio.gather(*edge_worker_tasks)
+                    if edge_sender_task is not None:
+                        await edge_sender_task
+                else:
+                    final_tts_text = strip_markdown_links_for_tts(sentence_buffer.strip())
+                    if final_tts_text:
+                        _enqueue_tts(final_tts_text)
+                    tts_queue.put_nowait(None)
+                    if tts_sender_task is not None:
+                        await tts_sender_task
+
+                tts_drain_done_at = time.perf_counter()
+                logger.info(
+                    "[TTS_TRACE] request=%s event=tts_drain_done after_llm_ms=%.1f "
+                    "request_elapsed_ms=%.1f session_audio_skips=%d",
+                    request_id, (tts_drain_done_at - llm_done_at) * 1000,
+                    (tts_drain_done_at - start_time) * 1000, session_audio_skips,
+                )
+
             except asyncio.CancelledError:
-                tts_sender_task.cancel()
-                for t in pending_tts_tasks:
-                    if not t.done():
-                        t.cancel()
+                if tts_sender_task is not None:
+                    tts_sender_task.cancel()
+                if edge_sender_task is not None:
+                    edge_sender_task.cancel()
+                for task in edge_worker_tasks + pending_tts_tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(
+                    *edge_worker_tasks, *pending_tts_tasks,
+                    *([edge_sender_task] if edge_sender_task is not None else []),
+                    *([tts_sender_task] if tts_sender_task is not None else []),
+                    return_exceptions=True,
+                )
                 raise
 
-            llm_total_duration = (time.perf_counter() - start_llm) * 1000
-            logger.info(f"LLM Response complete ({llm_total_duration:.2f}ms)")
             
+            except Exception:
+                if edge_sender_task is not None and not edge_sender_task.done():
+                    edge_sender_task.cancel()
+                for task in edge_worker_tasks + pending_tts_tasks:
+                    if not task.done():
+                        task.cancel()
+                if tts_sender_task is not None and not tts_sender_task.done():
+                    tts_sender_task.cancel()
+                await asyncio.gather(
+                    *edge_worker_tasks, *pending_tts_tasks,
+                    *([edge_sender_task] if edge_sender_task is not None else []),
+                    *([tts_sender_task] if tts_sender_task is not None else []),
+                    return_exceptions=True,
+                )
+                raise
+
             # Emotion detection
             emotion = "Neutral"
             for e in EMOTIONS:

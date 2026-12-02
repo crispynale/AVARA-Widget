@@ -7,6 +7,8 @@ export class AudioService {
     static sharedRafId = null;
     
     static decodedQueue = [];
+    static sequenceStates = new Map();
+    static finishedSequences = new Map();
     static pendingRequests = 0;
     static nextStartTime = 0;
     static isPlaybackRunning = false;
@@ -368,6 +370,8 @@ export class AudioService {
 
     static stopAllTTS() {
         this.decodedQueue = [];
+        this.sequenceStates.clear();
+        this.finishedSequences.clear();
         this.pendingRequests = 0;
         this.nextStartTime = 0;
         this.visemesTimers.forEach(clearTimeout);
@@ -389,9 +393,8 @@ export class AudioService {
         if (this.sharedRafId) cancelAnimationFrame(this.sharedRafId);
     }
 
-    static async playTTS(audioData, onUpdateVolume, visemes = [], blendshapeGroups = []) {
+    static async playTTS(audioData, onUpdateVolume, visemes = [], blendshapeGroups = [], trace = {}) {
         AudioService.pendingRequests = (AudioService.pendingRequests || 0) + 1;
-        AudioService.isPlaybackRunning = true;
         return new Promise(async (resolve, reject) => {
             try {
                 if (!this.sharedCtx || this.sharedCtx.state !== 'running') {
@@ -414,24 +417,29 @@ export class AudioService {
                     throw new Error('Unsupported audio data format');
                 }
                 const audioBuffer = await this.sharedCtx.decodeAudioData(arrayBuffer);
-                
-                this.decodedQueue.push({ 
-                    buffer: audioBuffer, 
-                    onUpdateVolume, 
+                const queuedAt = performance.now();
+                const item = {
+                    buffer: audioBuffer,
+                    onUpdateVolume,
                     resolve: () => {
                         AudioService.pendingRequests = Math.max(0, (AudioService.pendingRequests || 1) - 1);
                         if (AudioService.pendingRequests === 0 && AudioService.decodedQueue.length === 0 && !AudioService.activeSourceNode) {
                             AudioService.isPlaybackRunning = false;
                         }
                         if (resolve) resolve();
-                    }, 
-                    visemes, 
-                    blendshapeGroups 
-                });
-                
-                if (!this.activeSourceNode) {
-                    this._playbackLoop();
-                }
+                    },
+                    visemes,
+                    blendshapeGroups,
+                    trace,
+                    queuedAt,
+                };
+                this._enqueueDecoded(item);
+                console.info(
+                    '[TTS_TRACE]', trace, 'event=client_audio_decoded',
+                    'decode_ms=' + (queuedAt - (trace.receivedPerfMs ?? queuedAt)).toFixed(1),
+                    'queue_depth=' + this.decodedQueue.length,
+                );
+                this._startPlaybackIfNeeded();
             } catch (err) {
                 AudioService.pendingRequests = Math.max(0, (AudioService.pendingRequests || 1) - 1);
                 if (AudioService.pendingRequests === 0 && AudioService.decodedQueue.length === 0 && !AudioService.activeSourceNode) {
@@ -441,6 +449,94 @@ export class AudioService {
                 reject(err);
             }
         });
+    }
+
+    static _enqueueDecoded(item) {
+        const { requestId, seq } = item.trace || {};
+        if (!requestId || !Number.isInteger(seq)) {
+            this.decodedQueue.push(item);
+            return;
+        }
+        const partIndex = Number.isInteger(item.trace.partIndex) ? item.trace.partIndex : 0;
+        const partCount = Number.isInteger(item.trace.partCount) ? Math.max(1, item.trace.partCount) : 1;
+        let state = this.sequenceStates.get(requestId);
+        if (!state) {
+            state = { nextSeq: 1, pending: new Map(), skipped: new Set(), partCounts: new Map(), nextPart: new Map(), lastSeq: null };
+            if (this.finishedSequences.has(requestId)) {
+                state.lastSeq = this.finishedSequences.get(requestId);
+                this.finishedSequences.delete(requestId);
+            }
+            this.sequenceStates.set(requestId, state);
+        }
+        let parts = state.pending.get(seq);
+        if (!parts) {
+            parts = new Map();
+            state.pending.set(seq, parts);
+        }
+        parts.set(partIndex, item);
+        state.partCounts.set(seq, partCount);
+        this._flushSequence(requestId, state);
+    }
+
+    static _flushSequence(requestId, state) {
+        while (true) {
+            if (state.skipped.delete(state.nextSeq)) {
+                state.pending.delete(state.nextSeq);
+                state.partCounts.delete(state.nextSeq);
+                state.nextPart.delete(state.nextSeq);
+                state.nextSeq += 1;
+                continue;
+            }
+            const seqParts = state.pending.get(state.nextSeq);
+            if (!seqParts) break;
+            const expectedParts = state.partCounts.get(state.nextSeq) || 1;
+            let nextPart = state.nextPart.get(state.nextSeq) || 0;
+            while (seqParts.has(nextPart)) {
+                this.decodedQueue.push(seqParts.get(nextPart));
+                seqParts.delete(nextPart);
+                nextPart += 1;
+            }
+            if (nextPart < expectedParts) {
+                state.nextPart.set(state.nextSeq, nextPart);
+                break;
+            }
+            state.pending.delete(state.nextSeq);
+            state.partCounts.delete(state.nextSeq);
+            state.nextPart.delete(state.nextSeq);
+            state.nextSeq += 1;
+        }
+        if (state.lastSeq !== null && state.nextSeq > state.lastSeq && state.pending.size === 0) {
+            this.sequenceStates.delete(requestId);
+        }
+    }
+
+    static skipTTS(trace = {}) {
+        const { requestId, seq } = trace;
+        if (!requestId || !Number.isInteger(seq)) return;
+        let state = this.sequenceStates.get(requestId);
+        if (!state) {
+            state = { nextSeq: 1, pending: new Map(), skipped: new Set(), partCounts: new Map(), nextPart: new Map(), lastSeq: null };
+            this.sequenceStates.set(requestId, state);
+        }
+        state.skipped.add(seq);
+        this._flushSequence(requestId, state);
+        this._startPlaybackIfNeeded();
+    }
+
+    static finishTTSSequence(requestId, lastSeq) {
+        if (!requestId) return;
+        const state = this.sequenceStates.get(requestId);
+        const sequenceEnd = Number.isInteger(lastSeq) ? lastSeq : 0;
+        if (!state) {
+            if (sequenceEnd > 0) this.finishedSequences.set(requestId, sequenceEnd);
+            return;
+        }
+        state.lastSeq = sequenceEnd;
+        this._flushSequence(requestId, state);
+    }
+
+    static _startPlaybackIfNeeded() {
+        if (!this.isPlaybackRunning && this.decodedQueue.length > 0) this._playbackLoop();
     }
 
     static _playbackLoop() {
@@ -457,12 +553,13 @@ export class AudioService {
 
         this.isPlaybackRunning = true;
         const item = this.decodedQueue.shift();
-        const { buffer, onUpdateVolume, resolve, visemes, blendshapeGroups } = item;
+        const { buffer, onUpdateVolume, resolve, visemes, blendshapeGroups, trace = {}, queuedAt = performance.now() } = item;
         const chunkId = Date.now() + Math.random();
 
         const now = this.sharedCtx.currentTime;
         const startTime = Math.max(now, this.nextStartTime);
         const startDelayMs = (startTime - now) * 1000;
+        console.info('[TTS_TRACE]', trace, 'event=client_playback_scheduled', 'queue_wait_ms=' + (performance.now() - queuedAt).toFixed(1), 'scheduled_delay_ms=' + startDelayMs.toFixed(1), 'duration_s=' + buffer.duration.toFixed(2));
 
         // Sync BlendShapes и viseme timeline строго к расписанию AudioContext
         setTimeout(() => {
@@ -514,6 +611,7 @@ export class AudioService {
         };
 
         sourceNode.onended = () => {
+            console.info('[TTS_TRACE]', trace, 'event=client_playback_ended', 'duration_s=' + buffer.duration.toFixed(2));
             if (this.sharedRafId) cancelAnimationFrame(this.sharedRafId);
             AudioService.currentTTSVolume = 0;
             onUpdateVolume(0);
@@ -535,6 +633,7 @@ export class AudioService {
         AudioService.currentChunkId = chunkId;
         AudioService.currentChunkStartTime = startTime;
         sourceNode.start(startTime);
+        setTimeout(() => console.info('[TTS_TRACE]', trace, 'event=client_playback_started', 'actual_delay_ms=' + (performance.now() - queuedAt).toFixed(1)), startDelayMs);
 
         this.nextStartTime = startTime + buffer.duration;
         tick();

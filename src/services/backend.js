@@ -128,11 +128,35 @@ export class ChatWebSocket {
     _handleData(data) {
         if (!data) return;
         const isPro = data.isProactive || false;
-        if (data.type === 'audio_with_visemes' || data.type === 'audio_chunk') {
+        if (data.type === 'audio_skip') {
+            const trace = { requestId: data.requestId, seq: data.seq };
+            console.warn('[TTS_TRACE]', trace, 'event=client_audio_skip', data.reason || 'synthesis failed');
+            AudioService.skipTTS(trace);
+        } else if (data.type === 'audio_done') {
+            AudioService.finishTTSSequence(data.requestId, data.lastSeq);
+        } else if (data.type === 'audio_with_visemes' || data.type === 'audio_chunk') {
             const binary = atob(data.audio);
             const array = new Uint8Array(binary.length);
             for (let i = 0; i < binary.length; i++) array[i] = binary.charCodeAt(i);
-            if (this.onAudioBlob) this.onAudioBlob(array.buffer, data.visemes || [], data.blendshapeGroups || []);
+            const blob = new Blob([array], { type: 'audio/mpeg' });
+            const trace = {
+                requestId: data.requestId,
+                seq: data.seq ?? data.sentenceIndex,
+                partIndex: data.partIndex ?? 0,
+                partCount: data.partCount ?? 1,
+                sentenceIndex: data.sentenceIndex,
+                serverSentAtMs: data.serverSentAtMs,
+                receivedAtMs: Date.now(),
+                receivedPerfMs: performance.now(),
+            };
+            const transportMs = Number.isFinite(trace.serverSentAtMs)
+                ? trace.receivedAtMs - trace.serverSentAtMs
+                : null;
+            console.info(
+                '[TTS_TRACE]', trace, 'event=client_audio_received',
+                'bytes=' + blob.size, 'transport_ms=' + (transportMs ?? 'n/a'),
+            );
+            if (this.onAudioBlob) this.onAudioBlob(blob, data.visemes || [], data.blendshapeGroups || [], trace);
         } else if (data.type === 'status' && this.onStatus) {
             this.onStatus(data.status, isPro);
         } else if (data.type === 'token' && this.onToken) {

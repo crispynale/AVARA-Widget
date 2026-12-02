@@ -1,6 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+echo [TTS_TRACE] event=backend_runtime launcher=run_app.bat python=%~dp0backend\.venv\Scripts\python.exe server_file=%~dp0backend\server.py
 echo ========================================
 echo   Nika Widget - Quick Start
 echo ========================================

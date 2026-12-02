@@ -338,12 +338,15 @@ export default function App({ isExtension = isExtensionEnvironment }) {
       },
       addTranscript,
       (nextEmotion) => { setEmotion(nextEmotion || 'neutral'); window.setTimeout(() => setEmotion('neutral'), 2200); },
-      async (audioBlob, visemes = [], blendshapeGroups = []) => {
-        if (!audioEnabledRef.current) return;
+      async (audioBlob, visemes = [], blendshapeGroups = [], trace = {}) => {
+        if (!audioEnabledRef.current) {
+          AudioService.skipTTS(trace);
+          return;
+        }
         setIsSpeaking(true);
         setStatus('speaking');
         try {
-          await AudioService.playTTS(audioBlob, () => {}, visemes, blendshapeGroups);
+          await AudioService.playTTS(audioBlob, () => {}, visemes, blendshapeGroups, trace);
         } catch {
           /* Text replies remain usable if audio decoding fails. */
         } finally {
