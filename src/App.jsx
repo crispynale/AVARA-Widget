@@ -164,6 +164,7 @@ export default function App({ isExtension = isExtensionEnvironment }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [status, setStatus] = useState('idle');
+  const [isAwaitingResponse, setIsAwaitingResponse] = useState(false);
   const [emotion, setEmotion] = useState('neutral');
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
@@ -195,9 +196,13 @@ export default function App({ isExtension = isExtensionEnvironment }) {
   const audioRef = useRef(null);
   const queryIdRef = useRef(null);
   const transcriptRef = useRef(null);
+  const autoScrollTranscriptRef = useRef(true);
   const standaloneHostRef = useRef(null);
   const activeSettings = previewSettings || settings;
   const showAvatar = activeSettings.showAvatar !== false;
+  const displayStatus = isAwaitingResponse
+    ? 'thinking'
+    : (!audioEnabled && status === 'speaking' ? 'idle' : status);
 
   // Zoom compensation for standalone mode (mirrors contentScript.jsx behavior)
   useEffect(() => {
@@ -265,7 +270,17 @@ export default function App({ isExtension = isExtensionEnvironment }) {
       }).catch(() => {});
     }
   }, [isExtension]);
-  useEffect(() => { if (transcriptRef.current) transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight; }, [messages, status]);
+  useEffect(() => {
+    const transcript = transcriptRef.current;
+    if (transcript && autoScrollTranscriptRef.current) {
+      transcript.scrollTop = transcript.scrollHeight;
+    }
+  }, [messages, status]);
+  const handleTranscriptScroll = useCallback((event) => {
+    const transcript = event.currentTarget;
+    const distanceFromBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight;
+    autoScrollTranscriptRef.current = distanceFromBottom < 48;
+  }, []);
   useEffect(() => {
     if (!isClearing && messages.length === 0) {
       setStarters(pickStarters(STARTER_PROMPTS));
@@ -277,6 +292,7 @@ export default function App({ isExtension = isExtensionEnvironment }) {
     // Use remoteQueryId if provided (cross-tab streaming), otherwise fall back to local queryIdRef.
     const id = remoteQueryId || queryIdRef.current;
     if (!id) return;
+    setIsAwaitingResponse(false);
     setMessages((current) => {
       const index = current.findIndex((item) => item.id === id);
       if (index < 0) return [...current, { id, role: 'assistant', text: token }];
@@ -303,6 +319,7 @@ export default function App({ isExtension = isExtensionEnvironment }) {
     wsRef.current?.sendInterrupt();
     setIsSpeaking(false);
     setStatus('idle');
+    setIsAwaitingResponse(false);
   }, []);
 
   const onClearPhysicsComplete = useCallback(() => {
@@ -316,6 +333,8 @@ export default function App({ isExtension = isExtensionEnvironment }) {
     wsRef.current?.sendInterrupt();
     setIsSpeaking(false);
     setStatus('idle');
+    setIsAwaitingResponse(false);
+    autoScrollTranscriptRef.current = true;
     queryIdRef.current = null;
     wsRef.current?.sendReset();
 
@@ -334,7 +353,11 @@ export default function App({ isExtension = isExtensionEnvironment }) {
       (nextStatus) => {
         if (nextStatus === 'idle' && AudioService.isPlaying()) return;
         setStatus(nextStatus);
-        if (nextStatus === 'idle') setIsSpeaking(false);
+        if (nextStatus === 'thinking') setIsAwaitingResponse(true);
+        if (nextStatus === 'idle') {
+          setIsSpeaking(false);
+          setIsAwaitingResponse(false);
+        }
       },
       addTranscript,
       (nextEmotion) => { setEmotion(nextEmotion || 'neutral'); window.setTimeout(() => setEmotion('neutral'), 2200); },
@@ -382,6 +405,7 @@ export default function App({ isExtension = isExtensionEnvironment }) {
     if (!trimmed) return;
     AudioService.unlockAudio().catch(() => {});
     queryIdRef.current = `nika-${Date.now()}`;
+    autoScrollTranscriptRef.current = true;
     if (!isExtension) {
       // In web mode, add user message locally immediately.
       // In extension mode, background broadcasts SYNC_MESSAGES with both user+assistant stubs.
@@ -390,6 +414,7 @@ export default function App({ isExtension = isExtensionEnvironment }) {
     setInput('');
     if (settingsRef.current.allowInterrupt || AudioService.isPlaybackRunning) stopSpeaking();
     setStatus('thinking');
+    setIsAwaitingResponse(true);
     wsRef.current?.sendQuery(trimmed, settingsRef.current, false, null, queryIdRef.current);
   }, [stopSpeaking, isExtension]);
   const onSpeechComplete = useCallback(async (audioBlob) => {
@@ -463,7 +488,7 @@ export default function App({ isExtension = isExtensionEnvironment }) {
           style={!isOpen ? { display: 'none' } : undefined}
           aria-label="Чат с AI-ассистентом"
         >
-      <div className="widget-topbar">{panelMode === 'settings' ? <div className="widget-brand widget-brand--settings"><button className="widget-icon-button" onClick={closeSettings} aria-label="Вернуться к чату"><ArrowLeft size={18} /></button><span>Настройки</span></div> : <div className="widget-brand"><span className={`connection-dot ${isConnected ? 'connection-dot--ready' : ''}`} /><span>Nika</span><small>{STATUS_LABELS[status] || STATUS_LABELS.idle}</small></div>}<div className="widget-actions">
+      <div className="widget-topbar">{panelMode === 'settings' ? <div className="widget-brand widget-brand--settings"><button className="widget-icon-button" onClick={closeSettings} aria-label="Вернуться к чату"><ArrowLeft size={18} /></button><span>Настройки</span></div> : <div className="widget-brand"><span className={`connection-dot ${isConnected ? 'connection-dot--ready' : ''}`} /><span>Nika</span><small>{STATUS_LABELS[displayStatus] || STATUS_LABELS.idle}</small></div>}<div className="widget-actions">
         {panelMode === 'chat' && <><button className="widget-icon-button" onClick={toggleAudio} title={audioEnabled ? 'Выключить голос' : 'Включить голос'}>{audioEnabled ? <Volume2 size={17} /> : <VolumeX size={17} />}</button><button className="widget-icon-button" onClick={() => setPanelMode('settings')} title="Настройки"><SettingsIcon size={17} /></button>{messages.length > 0 && <button className="widget-icon-button widget-icon-button--danger" onClick={clearChat} title="Очистить чат"><Trash2 size={16} /></button>}</>}
         <button className="widget-icon-button" onClick={() => handleSetOpen(false)} title="Свернуть"><ChevronDown size={18} /></button>
       </div></div>
@@ -482,7 +507,7 @@ export default function App({ isExtension = isExtensionEnvironment }) {
           </div>
         )}
         {(!isChatCollapsed || !showAvatar) && (
-          <div className="widget-transcript" ref={transcriptRef} aria-live="polite">
+          <div className="widget-transcript" ref={transcriptRef} onScroll={handleTranscriptScroll} aria-live="polite">
             {messages.length === 0 && !isClearing && (
               <div className="widget-empty-state">
                 <div className="widget-greeting">
