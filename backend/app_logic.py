@@ -395,11 +395,16 @@ class AppLogic:
         system_prompt: str = "You are Nika, a helpful AI avatar. STRICT RULES: 1. Respond ONLY in the same language as the user. 2. NO EMOJIS (like 😊). 3. Use ONLY *Happy* or *Sad* tags at the start. 4. Summarize information clearly. 5. No tables.",
         rag_provider: str = "openai",
         image_b64: str = None,
-        enable_web_search: bool = False
+        enable_web_search: bool = False,
+        thesis_rag_url: str = None,
+        thesis_rag_mode: str = "hybrid",
+        thesis_user_role: str = "public",
+        thesis_voice_mode: bool = True,
     ):
         """
         Streams a response from either local Ollama or OpenAI based on the model name.
         Automatically detects query language and injects RAG context.
+        When rag_provider == "thesis", delegates to the rag_lab corporate RAG service.
         """
         # Сохранить в историю — если есть картинка, сохранить multimodal контент
         if image_b64:
@@ -412,6 +417,25 @@ class AppLogic:
             })
         else:
             self.chat_history.append({"role": "user", "content": user_text})
+
+        if rag_provider == "thesis":
+            from thesis_rag_client import ask_thesis_rag, format_thesis_response_for_avara
+            try:
+                payload = await ask_thesis_rag(
+                    query=user_text,
+                    user_role=thesis_user_role or "public",
+                    mode=thesis_rag_mode or "hybrid",
+                    voice_mode=bool(thesis_voice_mode),
+                    base_url=thesis_rag_url,
+                )
+                formatted = format_thesis_response_for_avara(payload, voice_mode=bool(thesis_voice_mode))
+            except Exception as exc:
+                logger.error(f"[ThesisRAG] Service error: {exc}")
+                formatted = "Сервис корпоративной базы знаний временно недоступен. Проверьте, что rag_lab запущен на 127.0.0.1:8090."
+            self.chat_history.append({"role": "assistant", "content": formatted})
+            for word in formatted.split(" "):
+                yield word + " "
+            return
 
         # Detect language
         lang_instr = detect_query_language(user_text)
