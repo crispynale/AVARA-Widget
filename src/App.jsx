@@ -39,7 +39,7 @@ const DEFAULT_SETTINGS = {
   systemPrompt: 'You are Nika, a helpful AI avatar. Respond in the same language as the user. Keep replies concise and helpful.',
   language: 'RU', sttModel: 'base', selectedAvatarId: 'nika', idleAnimationFrequency: 200,
   lipsyncMode: 'auto', allowInterrupt: true, emotionsEnabled: true, voiceMode: 'ptt', proactiveEnabled: false,
-  widgetSize: 'small', showAvatar: true, cameraType: 'perspective',
+  widgetSize: 'small', showAvatar: false, cameraType: 'perspective',
 };
 const STATUS_LABELS = { idle: 'Онлайн', listening: 'Слушаю...', thinking: 'Думаю...', speaking: 'Говорю...' };
 
