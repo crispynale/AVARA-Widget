@@ -161,6 +161,9 @@ export class ChatWebSocket {
         if (data.type === 'audio_skip') {
             const trace = { requestId: data.requestId, seq: data.seq };
             console.warn('[TTS_TRACE]', trace, 'event=client_audio_skip', data.reason || 'synthesis failed');
+            if (data.defenseNotice && this.onStatus) {
+                this.onStatus(data.defenseNotice);
+            }
             AudioService.skipTTS(trace);
         } else if (data.type === 'audio_done') {
             AudioService.finishTTSSequence(data.requestId, data.lastSeq);

@@ -65,3 +65,19 @@ def test_app_logic_thesis_rag_provider_streams_response():
     out = asyncio.run(_run())
     assert "Предзащита проходит за 4 недели." in out
     assert "【doc:aitu_master_thesis_grading_ru】" in out
+
+
+def test_thesis_defense_mode_tts_timeout():
+    from server import (
+        THESIS_DEFENSE_TTS_NOTICE,
+        THESIS_DEFENSE_TTS_TIMEOUT_S,
+        get_edge_first_audio_timeout_s,
+        is_thesis_defense_mode,
+    )
+
+    assert THESIS_DEFENSE_TTS_TIMEOUT_S == 5.0
+    assert THESIS_DEFENSE_TTS_NOTICE == "озвучка недоступна"
+    assert is_thesis_defense_mode("thesis", {}) is True
+    assert get_edge_first_audio_timeout_s("thesis", {}) == 5.0
+    assert get_edge_first_audio_timeout_s("thesis", {"thesisDefenseMode": False}) == 10.0
+    assert get_edge_first_audio_timeout_s("local", {}) == 10.0

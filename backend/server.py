@@ -237,7 +237,23 @@ EDGE_TTS_WORKERS = _read_nonnegative_env_int("EDGE_TTS_WORKERS", 2, minimum=1)
 EDGE_TTS_CONNECTION_LIMIT = asyncio.Semaphore(EDGE_TTS_WORKERS)
 EDGE_TTS_STAGGER_MS = _read_nonnegative_env_int("EDGE_TTS_STAGGER_MS", 0)
 EDGE_TTS_FALLBACK_VOICE = os.getenv("EDGE_TTS_FALLBACK_VOICE", "primary").strip()
+THESIS_DEFENSE_TTS_TIMEOUT_S = float(os.getenv("THESIS_DEFENSE_TTS_TIMEOUT_S", "5.0"))
+THESIS_DEFENSE_TTS_NOTICE = "озвучка недоступна"
 _EDGE_ACTIVE_SYNTHESES = 0
+
+
+def is_thesis_defense_mode(rag_provider: str, settings: dict) -> bool:
+    """Defense mode is enabled by default for the thesis RAG provider."""
+    if str(rag_provider or "").strip().lower() != "thesis":
+        return False
+    return bool(settings.get("thesisDefenseMode", True))
+
+
+def get_edge_first_audio_timeout_s(rag_provider: str, settings: dict) -> float:
+    """Cap first-audio TTS wait at 5.0s in thesis defense mode so text never stalls on Edge-TTS."""
+    if is_thesis_defense_mode(rag_provider, settings):
+        return THESIS_DEFENSE_TTS_TIMEOUT_S
+    return 10.0
 
 def _split_edge_recovery_text(text: str) -> Optional[tuple[str, str]]:
     """Split near the midpoint, preferring a comma boundary, then a word boundary."""
@@ -1060,6 +1076,8 @@ async def websocket_endpoint(websocket: WebSocket):
             chunks_spoken_count = 0
 
             # Edge-TTS pipeline: configurable concurrent workers, one ordered WebSocket sender.
+            defense_mode = is_thesis_defense_mode(rag_provider, settings)
+            first_audio_timeout_s = get_edge_first_audio_timeout_s(rag_provider, settings)
             edge_mode = (tts_mode == "edge-tts")
             edge_jobs: asyncio.Queue = asyncio.Queue()
             edge_results: asyncio.Queue = asyncio.Queue()
@@ -1103,11 +1121,13 @@ async def websocket_endpoint(websocket: WebSocket):
                 first_audio_task = asyncio.create_task(first_audio_event.wait())
                 try:
                     done, _ = await asyncio.wait(
-                        {synth_task, first_audio_task}, timeout=10.0,
+                        {synth_task, first_audio_task}, timeout=first_audio_timeout_s,
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                     if not done:
-                        raise asyncio.TimeoutError("No first audio byte within 10 seconds")
+                        raise asyncio.TimeoutError(
+                            f"No first audio byte within {first_audio_timeout_s:.1f} seconds"
+                        )
                     if synth_task in done:
                         return await synth_task
                     elapsed = time.perf_counter() - started
@@ -1157,13 +1177,14 @@ async def websocket_endpoint(websocket: WebSocket):
                         # Retries deliberately keep the primary voice for this response.
                         fallback_voice = selected_voice
                         recovery_plan = [("primary", text_to_speak, selected_voice, 0.0)]
-                        recovery_plan.extend(
-                            ("fallback_voice", text_to_speak, fallback_voice, 0.4)
-                            for _ in range(2)
-                        )
-                        split_parts = _split_edge_recovery_text(text_to_speak)
-                        if split_parts:
-                            recovery_plan.append(("split", split_parts, selected_voice, 0.0))
+                        if not defense_mode:
+                            recovery_plan.extend(
+                                ("fallback_voice", text_to_speak, fallback_voice, 0.4)
+                                for _ in range(2)
+                            )
+                            split_parts = _split_edge_recovery_text(text_to_speak)
+                            if split_parts:
+                                recovery_plan.append(("split", split_parts, selected_voice, 0.0))
 
                         for stage_name, payload, stage_voice, retry_delay in recovery_plan:
                             stage = stage_name
@@ -1201,8 +1222,8 @@ async def websocket_endpoint(websocket: WebSocket):
                                 voice = stage_voice
                                 logger.info(
                                     "[TTS_TRACE] request=%s seq=%d event=edge_synthesis_start "
-                                    "stage=%s attempt=%d first_audio_timeout_s=10 total_timeout_s=%.1f voice=%s",
-                                    request_id, seq, stage_name, attempts,
+                                    "stage=%s attempt=%d first_audio_timeout_s=%.1f total_timeout_s=%.1f voice=%s",
+                                    request_id, seq, stage_name, attempts, first_audio_timeout_s,
                                     max(25.0, 0.25 * len(text_to_speak)), voice,
                                 )
                                 try:
@@ -1311,11 +1332,14 @@ async def websocket_endpoint(websocket: WebSocket):
                                 session_tts_recovery_counts["audio_skip"] += 1
                                 reason = str(send_error).strip() or type(send_error).__name__
                                 try:
-                                    await websocket.send_json({
+                                    skip_payload = {
                                         "type": "audio_skip", "requestId": request_id,
                                         "seq": next_seq, "attempts": ordered.attempts,
                                         "reason": reason, "isProactive": is_proactive,
-                                    })
+                                    }
+                                    if defense_mode:
+                                        skip_payload["defenseNotice"] = THESIS_DEFENSE_TTS_NOTICE
+                                    await websocket.send_json(skip_payload)
                                     logger.warning(
                                         "[TTS_TRACE] request=%s seq=%d event=audio_skip attempts=%d "
                                         "session_audio_skips=%d reason_type=%s",
