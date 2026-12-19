@@ -282,12 +282,21 @@ async def _monitor_event_loop_lag(interval_s: float = 0.1, warn_after_ms: float 
             )
         expected_wakeup = actual_wakeup + interval_s
 
-# We must allow the React Vite dev server (usually localhost:5173 or 5174)
+# Restrict CORS to local widget/backend origins and local Chrome Extension
+_CORS_ORIGINS = [
+    o.strip()
+    for o in os.getenv(
+        "AVARA_CORS_ORIGINS",
+        "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:8080,http://localhost:8080",
+    ).split(",")
+    if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # In production, restrict this!
+    allow_origins=_CORS_ORIGINS,
+    allow_origin_regex=r"^chrome-extension://[a-z]{32}$",
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -448,9 +457,17 @@ async def save_templates(templates_data: dict):
         logger.error(f"Error saving templates: {e}")
         return {"status": "error", "message": str(e)}
 
+_SECRET_SETTING_KEYS = (
+    "openaiKey",
+    "elevenlabsKey",
+    "azureSpeechKey",
+    "azureSearchKey",
+    "azureOpenaiKey",
+)
+
 @app.get("/api/settings")
 async def get_settings():
-    """Returns saved settings from config.json. Falls back to safe defaults (and .env) if missing."""
+    """Returns saved settings from config.json WITHOUT exposing raw API keys."""
     settings = {}
     if os.path.exists(CONFIG_FILE):
         try:
@@ -458,47 +475,67 @@ async def get_settings():
                 settings = json.load(f)
         except Exception as e:
             logger.error(f"Error reading config: {e}")
-            
-    # Inject missing secrets from .env
-    if not settings.get("openaiKey"):
-        settings["openaiKey"] = os.getenv("OPENAI_API_KEY", "")
-    if not settings.get("elevenlabsKey"):
-        settings["elevenlabsKey"] = os.getenv("ELEVENLABS_API_KEY", "")
-    if not settings.get("azureSpeechRegion"):
-        settings["azureSpeechRegion"] = os.getenv("AZURE_SPEECH_REGION", "")
-    if not settings.get("azureSpeechKey"):
-        settings["azureSpeechKey"] = os.getenv("AZURE_SPEECH_KEY", "")
-    if not settings.get("azureSearchEndpoint"):
-        settings["azureSearchEndpoint"] = os.getenv("AZURE_SEARCH_ENDPOINT", "")
-    if not settings.get("azureSearchKey"):
-        settings["azureSearchKey"] = os.getenv("AZURE_SEARCH_KEY", "")
-    if not settings.get("azureSearchIndex"):
-        settings["azureSearchIndex"] = os.getenv("AZURE_SEARCH_INDEX", "")
-    if not settings.get("azureOpenaiEndpoint"):
-        settings["azureOpenaiEndpoint"] = os.getenv("AZURE_OPENAI_ENDPOINT", "")
-    if not settings.get("azureOpenaiKey"):
-        settings["azureOpenaiKey"] = os.getenv("AZURE_OPENAI_KEY", "")
 
-    return settings
+    # Report presence flags only — NEVER return raw secrets over HTTP
+    sanitized = dict(settings)
+    env_map = {
+        "openaiKey": "OPENAI_API_KEY",
+        "elevenlabsKey": "ELEVENLABS_API_KEY",
+        "azureSpeechKey": "AZURE_SPEECH_KEY",
+        "azureSearchKey": "AZURE_SEARCH_KEY",
+        "azureOpenaiKey": "AZURE_OPENAI_KEY",
+    }
+    for k, env_name in env_map.items():
+        has_val = bool(settings.get(k) or os.getenv(env_name, ""))
+        sanitized[f"has_{k}"] = has_val
+        sanitized[k] = ""
+
+    if not sanitized.get("azureSpeechRegion"):
+        sanitized["azureSpeechRegion"] = os.getenv("AZURE_SPEECH_REGION", "")
+    if not sanitized.get("azureSearchEndpoint"):
+        sanitized["azureSearchEndpoint"] = os.getenv("AZURE_SEARCH_ENDPOINT", "")
+    if not sanitized.get("azureSearchIndex"):
+        sanitized["azureSearchIndex"] = os.getenv("AZURE_SEARCH_INDEX", "")
+    if not sanitized.get("azureOpenaiEndpoint"):
+        sanitized["azureOpenaiEndpoint"] = os.getenv("AZURE_OPENAI_ENDPOINT", "")
+
+    return sanitized
 
 @app.post("/api/settings")
 async def save_settings(settings: dict):
-    """Saves settings to config.json, applying dynamic logic changes instantly if needed."""
+    """Saves settings to config.json, preserving existing secrets if omitted/empty."""
     try:
+        existing = {}
+        if os.path.exists(CONFIG_FILE):
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                existing = json.load(f)
+        merged = dict(settings)
+        for k in _SECRET_SETTING_KEYS:
+            if not merged.get(k) and existing.get(k):
+                merged[k] = existing[k]
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(settings, f, ensure_ascii=False, indent=2)
+            json.dump(merged, f, ensure_ascii=False, indent=2)
             
         # Update AppLogic instances dynamically
-        app_logic.set_openai_key(settings.get("openaiKey", ""))
+        app_logic.set_openai_key(merged.get("openaiKey") or os.getenv("OPENAI_API_KEY", ""))
         app_logic.set_azure_openai_credentials(
-            settings.get("azureOpenaiEndpoint", ""),
-            settings.get("azureOpenaiKey", "")
+            merged.get("azureOpenaiEndpoint", ""),
+            merged.get("azureOpenaiKey") or os.getenv("AZURE_OPENAI_KEY", "")
         )
             
         return {"status": "success", "message": "Settings saved to server."}
     except Exception as e:
         logger.error(f"Error saving config: {e}")
         return {"status": "error", "message": str(e)}
+
+@app.get("/api/thesis-rag/health")
+async def thesis_rag_health():
+    """Proxy health check for the external rag_lab Thesis RAG service."""
+    from thesis_rag_client import check_thesis_rag_health
+    try:
+        return await check_thesis_rag_health()
+    except Exception as e:
+        return {"status": "unreachable", "detail": str(e)}
 
 @app.post("/upload-rag")
 async def upload_rag_document(file: UploadFile = File(...)):
@@ -994,7 +1031,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 system_prompt=settings.get("systemPrompt", "You are Nika, a helpful AI avatar."),
                 rag_provider=settings.get("ragProvider", "openai"),
                 image_b64=image_b64,
-                enable_web_search=bool(settings.get("enableWebSearch", False))
+                enable_web_search=bool(settings.get("enableWebSearch", False)),
+                thesis_rag_url=settings.get("thesisRagUrl") or None,
+                thesis_rag_mode=settings.get("thesisRagMode", "hybrid"),
+                thesis_user_role=settings.get("thesisUserRole", "public"),
+                thesis_voice_mode=bool(settings.get("thesisVoiceMode", True)),
             )
             rag_duration = (time.perf_counter() - start_rag) * 1000
             logger.info(f"RAG took {rag_duration:.2f}ms")
@@ -1551,14 +1592,15 @@ if __name__ == "__main__":
     is_dev = os.getenv("ENV") == "development"
     enable_ssl = os.getenv("ENABLE_SSL", "false").lower() in ("true", "1")
     
+    bind_host = os.getenv("HOST", "127.0.0.1")
     if enable_ssl and os.path.exists(SSL_KEY_PATH) and os.path.exists(SSL_CERT_PATH):
         # HTTPS mode
-        logger.info(f"Starting server in {'dev' if is_dev else 'production'} mode with SSL (reload={is_dev})")
-        uvicorn.run("server:app", host="0.0.0.0", port=8080,
+        logger.info(f"Starting server on {bind_host}:8080 in {'dev' if is_dev else 'production'} mode with SSL (reload={is_dev})")
+        uvicorn.run("server:app", host=bind_host, port=8080,
                     ssl_keyfile=SSL_KEY_PATH, 
                     ssl_certfile=SSL_CERT_PATH,
                     reload=is_dev)
     else:
         # HTTP fallback — works without SSL
-        logger.info(f"Starting server in {'dev' if is_dev else 'production'} mode WITHOUT SSL (reload={is_dev})")
-        uvicorn.run("server:app", host="0.0.0.0", port=8080, reload=is_dev)
+        logger.info(f"Starting server on {bind_host}:8080 in {'dev' if is_dev else 'production'} mode WITHOUT SSL (reload={is_dev})")
+        uvicorn.run("server:app", host=bind_host, port=8080, reload=is_dev)
