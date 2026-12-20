@@ -161,7 +161,7 @@ run_app.bat
 - Launches the FastAPI backend (`http://localhost:8080`)
 - Starts the Vite frontend (`http://127.0.0.1:5173`)
 
-> **Full stack with Thesis RAG (`rag_lab`) + local Ollama:** run `..\rag_lab\run_thesis_kiosk.bat`, which additionally starts Ollama (`gemma4:e2b`) and the `rag_lab` retrieval service on `http://127.0.0.1:8090`.
+> **Full stack with Thesis RAG (`rag_lab`) + local Ollama:** run `..\rag_lab\run_thesis_widget.bat`, which additionally starts Ollama (`gemma4:e2b`) and the `rag_lab` retrieval service on `http://127.0.0.1:8090`.
 
 ---
 
