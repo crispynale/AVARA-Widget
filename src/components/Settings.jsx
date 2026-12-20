@@ -11,8 +11,10 @@ const Collapsible = ({ open, children }) => (
       display: 'grid',
       gridTemplateRows: open ? '1fr' : '0fr',
       opacity: open ? 1 : 0,
-      marginBottom: open ? 13 : 0,
-      width: '100%',
+      marginBottom: open ? 11 : 0,
+      width: 'calc(100% + 6px)',
+      marginLeft: -3,
+      marginRight: -3,
       minWidth: 0,
       boxSizing: 'border-box',
       transition: 'grid-template-rows 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, margin-bottom 0.24s ease',
@@ -20,7 +22,7 @@ const Collapsible = ({ open, children }) => (
     }}
     aria-hidden={!open}
   >
-    <div style={{ overflow: 'hidden', minWidth: 0, width: '100%', boxSizing: 'border-box' }}>
+    <div style={{ overflow: 'hidden', minWidth: 0, width: '100%', boxSizing: 'border-box', padding: open ? '3px 3px 4px' : '0 3px' }}>
       {children}
     </div>
   </div>
@@ -205,7 +207,7 @@ export default function Settings({ settings, onSave, onCancel }) {
   const [tab, setTab] = useState('general');
   useEffect(() => setDraft(settings), [settings]);
 
-  const update = (key, value) => setDraft((current) => ({ ...current, [key]: value, ...(key === 'lipsyncMode' && value === 'azure' ? { ttsMode: 'azure' } : {}) }));
+  const update = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
   const input = (key) => (event) => update(key, event.target.value);
 
   const t = getUiText(draft.language);
@@ -213,16 +215,13 @@ export default function Settings({ settings, onSave, onCancel }) {
   const isThesis = draft.ragProvider === 'thesis';
   const isThesisLocal = isThesis && (draft.thesisRagMode || 'hybrid') === 'local';
   const canUpload = isThesis && (draft.thesisUserRole === 'hr' || draft.thesisUserRole === 'management');
-  const azureVisible = draft.model === 'azure-openai' || draft.sttModel === 'azure' || draft.ttsMode === 'azure';
 
   const tabs = [
     { id: 'general', label: t.tabs.general },
     { id: 'knowledge', label: t.tabs.knowledge },
     { id: 'ai', label: t.tabs.ai },
     { id: 'voice', label: t.tabs.voice },
-    ...(azureVisible ? [{ id: 'azure', label: t.tabs.azure }] : []),
   ];
-  useEffect(() => { if (tab === 'azure' && !azureVisible) setTab('ai'); }, [azureVisible, tab]);
   const submit = (event) => { event.preventDefault(); onSave(draft); };
 
   return (
@@ -333,11 +332,10 @@ export default function Settings({ settings, onSave, onCancel }) {
           <section className="settings-section">
             <div className="settings-section__heading"><span>{t.ai.title}</span><small>{t.ai.sub}</small></div>
             <Field label={t.ai.provider}>
-              <select value={draft.model || 'gpt-4o-mini'} onChange={input('model')}>
+              <select value={draft.model === 'azure-openai' ? 'gpt-6-luna' : (draft.model || 'gpt-4o-mini')} onChange={input('model')}>
                 <option value="gpt-4o-mini">OpenAI GPT-4o mini</option>
                 <option value="gpt-4o">OpenAI GPT-4o</option>
                 <option value="gpt-6-luna">OpenAI GPT-6 Luna</option>
-                <option value="azure-openai">Azure OpenAI</option>
                 <option value="ollama">Ollama (Local)</option>
               </select>
             </Field>
@@ -358,15 +356,13 @@ export default function Settings({ settings, onSave, onCancel }) {
           <section className="settings-section">
             <div className="settings-section__heading"><span>{t.voice.title}</span><small>{t.voice.sub}</small></div>
             <Field label={t.voice.stt}>
-              <select value={draft.sttModel || 'base'} onChange={input('sttModel')}>
+              <select value="base" onChange={input('sttModel')}>
                 <option value="base">{t.voice.sttWhisper}</option>
-                <option value="azure">{t.voice.sttAzure}</option>
               </select>
             </Field>
             <Field label={t.voice.tts}>
-              <select value={draft.ttsMode || 'edge-tts'} onChange={input('ttsMode')} disabled={draft.lipsyncMode === 'azure'}>
+              <select value={draft.ttsMode === 'azure' ? 'edge-tts' : (draft.ttsMode || 'edge-tts')} onChange={input('ttsMode')}>
                 <option value="edge-tts">Edge TTS</option>
-                <option value="azure">Azure Speech</option>
                 <option value="elevenlabs">ElevenLabs</option>
               </select>
             </Field>
@@ -374,34 +370,15 @@ export default function Settings({ settings, onSave, onCancel }) {
               <Field label={t.voice.elKey}><Secret value={draft.elevenlabsKey} onChange={input('elevenlabsKey')} placeholder="ElevenLabs API key" tAi={t.ai} /></Field>
               <Field label={t.voice.elVoice}><input value={draft.elevenlabsVoiceId || ''} onChange={input('elevenlabsVoiceId')} placeholder="Voice ID" /></Field>
             </Collapsible>
-            <Collapsible open={!draft.ttsMode || draft.ttsMode === 'edge-tts'}>
+            <Collapsible open={!draft.ttsMode || draft.ttsMode !== 'elevenlabs'}>
               <Field label={t.voice.edgeVoice}><input value={draft.edgeVoice || ''} onChange={input('edgeVoice')} placeholder="ru-RU-SvetlanaNeural" /></Field>
             </Collapsible>
             <Collapsible open={showAvatarOn}>
               <Field label={t.voice.lipsync}>
-                <select value={draft.lipsyncMode || 'ovr'} onChange={input('lipsyncMode')}>
+                <select value="ovr" onChange={input('lipsyncMode')}>
                   <option value="ovr">{t.voice.lipsyncOvr}</option>
-                  <option value="azure">{t.voice.lipsyncAzure}</option>
                 </select>
               </Field>
-            </Collapsible>
-          </section>
-        )}
-
-        {tab === 'azure' && (
-          <section className="settings-section">
-            <div className="settings-section__heading"><span>{t.azure.title}</span><small>{t.azure.sub}</small></div>
-            <Collapsible open={draft.model === 'azure-openai'}>
-              <Field label={t.azure.endpoint}><input value={draft.azureOpenaiEndpoint || ''} onChange={input('azureOpenaiEndpoint')} placeholder="https://…openai.azure.com" /></Field>
-              <Field label={t.azure.apiKey}><Secret value={draft.azureOpenaiKey} onChange={input('azureOpenaiKey')} placeholder="Azure OpenAI key" tAi={t.ai} /></Field>
-              <Field label={t.azure.deployment}><input value={draft.azureOpenaiDeployment || ''} onChange={input('azureOpenaiDeployment')} placeholder="deployment" /></Field>
-            </Collapsible>
-            <Collapsible open={draft.sttModel === 'azure' || draft.ttsMode === 'azure'}>
-              <Field label={t.azure.speechRegion}><input value={draft.azureSpeechRegion || ''} onChange={input('azureSpeechRegion')} placeholder="eastus" /></Field>
-              <Field label={t.azure.speechKey}><Secret value={draft.azureSpeechKey} onChange={input('azureSpeechKey')} placeholder="Azure Speech key" tAi={t.ai} /></Field>
-              <Collapsible open={draft.ttsMode === 'azure'}>
-                <Field label={t.azure.speechVoice}><input value={draft.azureVoice || ''} onChange={input('azureVoice')} placeholder="ru-RU-DariyaNeural" /></Field>
-              </Collapsible>
             </Collapsible>
           </section>
         )}
