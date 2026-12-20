@@ -67,6 +67,21 @@ Powered by **Three.js / React Three Fiber**, real-time WebSocket communication, 
 
 ---
 
+## 🖼️ UI Showcase & Key Features
+
+<p align="center">
+  <img src="docs/screenshots/01_widget_chat_rag.png" width="100%" alt="AVARA Widget Live Corporate RAG Chat with Citations" />
+  <br/>
+  <em>Compact text-first chat widget embedded on the host page answering a corporate policy question via local <code>rag_lab</code> + Ollama with grounded source citation badges.</em>
+</p>
+
+| General & 3-Language UI (`RU`/`EN`/`KZ`) | AI Tab & Live Local Ollama Picker | Knowledge Base, RBAC & Upload |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/02_settings_general_i18n.png" width="260" alt="General Settings & Language Switcher" /> | <img src="docs/screenshots/03_settings_ai_ollama.png" width="260" alt="AI Tab with Live Local Ollama Models" /> | <img src="docs/screenshots/04_settings_knowledge_upload.png" width="260" alt="Knowledge Base RBAC & Drag-and-Drop Uploader" /> |
+| Instant `RU`/`EN`/`KZ` UI switching, responsive sizing, and collapsible 3D avatar mode (`showAvatar: false` by default). | Custom rounded dropdowns auto-populated from local Ollama (`/api/tags`), with `gemma4:e2b` recommended by default. | Role-gated (`hr`/`management`) drag-and-drop PDF/DOCX/TXT/MD uploader with RBAC access level & `rag_lab` service URL. |
+
+---
+
 ## 🛠️ Architecture & Tech Stack
 
 ```
