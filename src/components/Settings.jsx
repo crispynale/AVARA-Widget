@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Eye, EyeOff } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Eye, EyeOff, Upload, FileText, X } from 'lucide-react';
 import AvatarSelector from './AvatarSelector';
 import VectorStoreManager from './VectorStoreManager';
 import { getAssetUrl, isExtensionEnvironment } from '../utils/assets';
@@ -17,14 +17,24 @@ const ThesisDocUploader = ({ ragUrl, uploaderRole }) => {
   const [file, setFile] = useState(null);
   const [docRole, setDocRole] = useState(uploaderRole === 'management' ? 'management' : 'hr');
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState('');
+  const [dragOver, setDragOver] = useState(false);
+  const [status, setStatus] = useState({ text: '', kind: '' });
+  const fileRef = useRef(null);
+
   useEffect(() => {
     if (uploaderRole === 'hr' && docRole === 'management') setDocRole('hr');
   }, [uploaderRole, docRole]);
+
+  const pickFile = (f) => {
+    if (!f) return;
+    setFile(f);
+    setStatus({ text: '', kind: '' });
+  };
+
   const handleUpload = async () => {
-    if (!file) { setStatus('Выберите файл (.pdf, .docx, .txt, .md)'); return; }
+    if (!file) { setStatus({ text: 'Выберите файл (.pdf, .docx, .txt, .md)', kind: 'warn' }); return; }
     setBusy(true);
-    setStatus(`Индексация ${file.name}...`);
+    setStatus({ text: `Индексация ${file.name}...`, kind: '' });
     try {
       const buf = await file.arrayBuffer();
       const bytes = new Uint8Array(buf);
@@ -38,33 +48,112 @@ const ThesisDocUploader = ({ ragUrl, uploaderRole }) => {
       });
       const data = await resp.json();
       if (!resp.ok) {
-        setStatus(`Ошибка (${resp.status}): ${data.detail || 'загрузка отклонена'}`);
+        setStatus({ text: `Ошибка (${resp.status}): ${data.detail || 'загрузка отклонена'}`, kind: 'err' });
       } else {
-        setStatus(`Загружено: ${data.doc_id} (${data.chunks_added} чанк., роль: ${data.doc_role})`);
+        setStatus({ text: `Готово: ${data.doc_id} · ${data.chunks_added} чанк. (${data.doc_role})`, kind: 'ok' });
         setFile(null);
+        if (fileRef.current) fileRef.current.value = '';
       }
     } catch (err) {
-      setStatus(`Ошибка подключения к rag_lab: ${err.message || err}`);
+      setStatus({ text: `Нет связи с rag_lab: ${err.message || err}`, kind: 'err' });
     } finally {
       setBusy(false);
     }
   };
+
+  const statusColor = status.kind === 'ok' ? '#4ade80' : status.kind === 'err' ? '#f87171' : status.kind === 'warn' ? '#fbbf24' : 'rgba(226,232,240,0.75)';
+
   return (
-    <div className="settings-field" style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 10, marginTop: 6 }}>
-      <span className="settings-field__label">Загрузка документа в rag_lab (роль: {uploaderRole})</span>
-      <input type="file" accept=".pdf,.docx,.txt,.md" onChange={(e) => setFile(e.target.files?.[0] || null)} />
-      <div style={{ display: 'flex', gap: 8, marginTop: 6, alignItems: 'center' }}>
+    <div className="settings-field" style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 12, marginTop: 8 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+        <span className="settings-field__label" style={{ margin: 0 }}>Загрузка документа в rag_lab</span>
+        <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 999, background: 'rgba(79,140,255,0.16)', color: '#93c5fd', fontWeight: 600 }}>
+          роль: {uploaderRole}
+        </span>
+      </div>
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".pdf,.docx,.txt,.md"
+        style={{ display: 'none' }}
+        onChange={(e) => pickFile(e.target.files?.[0] || null)}
+      />
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => !busy && fileRef.current?.click()}
+        onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && !busy) fileRef.current?.click(); }}
+        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => { e.preventDefault(); setDragOver(false); pickFile(e.dataTransfer?.files?.[0] || null); }}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+          padding: '10px 14px',
+          borderRadius: 14,
+          border: `1px dashed ${dragOver ? '#60a5fa' : file ? 'rgba(96,165,250,0.55)' : 'rgba(255,255,255,0.16)'}`,
+          background: dragOver ? 'rgba(59,130,246,0.14)' : 'rgba(255,255,255,0.04)',
+          cursor: busy ? 'wait' : 'pointer',
+          transition: 'all 0.18s ease',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+          <div style={{
+            width: 32, height: 32, borderRadius: 10, flexShrink: 0,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            background: file ? 'rgba(59,130,246,0.22)' : 'rgba(255,255,255,0.07)',
+            color: file ? '#93c5fd' : 'rgba(226,232,240,0.8)',
+          }}>
+            {file ? <FileText size={16} /> : <Upload size={16} />}
+          </div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: '#f1f5f9', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {file ? file.name : 'Выбрать или перетащить файл'}
+            </div>
+            <div style={{ fontSize: 11, color: 'rgba(148,163,184,0.85)' }}>
+              {file ? `${(file.size / 1024).toFixed(1)} КБ · готов к индексации` : 'PDF, DOCX, TXT, MD · до 15 МБ'}
+            </div>
+          </div>
+        </div>
+        {file && !busy && (
+          <button
+            type="button"
+            title="Убрать файл"
+            onClick={(e) => { e.stopPropagation(); setFile(null); if (fileRef.current) fileRef.current.value = ''; }}
+            style={{
+              background: 'rgba(255,255,255,0.08)', border: 'none', color: '#cbd5e1',
+              width: 24, height: 24, borderRadius: 999, cursor: 'pointer',
+              display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+            }}
+          >
+            <X size={13} />
+          </button>
+        )}
+      </div>
+      <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
         <select value={docRole} onChange={(e) => setDocRole(e.target.value)} style={{ flex: 1 }}>
           <option value="public">Доступ: public</option>
           <option value="staff">Доступ: staff</option>
           <option value="hr">Доступ: hr</option>
           {uploaderRole === 'management' && <option value="management">Доступ: management</option>}
         </select>
-        <button type="button" className="settings-button settings-button--primary" disabled={busy || !file} onClick={handleUpload}>
-          {busy ? 'Загрузка...' : 'Загрузить'}
+        <button
+          type="button"
+          className="settings-button settings-button--primary"
+          disabled={busy || !file}
+          onClick={handleUpload}
+          style={{ minWidth: 112, opacity: (busy || !file) ? 0.55 : 1 }}
+        >
+          {busy ? 'Индексация…' : 'Загрузить'}
         </button>
       </div>
-      {status && <span className="settings-field__hint">{status}</span>}
+      {status.text && (
+        <span className="settings-field__hint" style={{ color: statusColor, marginTop: 6, display: 'block' }}>
+          {status.text}
+        </span>
+      )}
     </div>
   );
 };
