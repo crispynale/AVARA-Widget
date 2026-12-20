@@ -400,6 +400,7 @@ class AppLogic:
         thesis_rag_mode: str = "hybrid",
         thesis_user_role: str = "public",
         thesis_voice_mode: bool = True,
+        thesis_ollama_model: str = None,
     ):
         """
         Streams a response from either local Ollama or OpenAI based on the model name.
@@ -427,6 +428,7 @@ class AppLogic:
                     mode=thesis_rag_mode or "hybrid",
                     voice_mode=bool(thesis_voice_mode),
                     base_url=thesis_rag_url,
+                    ollama_model=thesis_ollama_model or None,
                 )
                 formatted = format_thesis_response_for_avara(payload, voice_mode=bool(thesis_voice_mode))
             except Exception as exc:

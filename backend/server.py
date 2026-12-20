@@ -18,7 +18,7 @@ import os
 from typing import List, Optional, cast
 import base64
 import azure.cognitiveservices.speech as speechsdk # type: ignore
-from tts_engine import TTSEngine # type: ignore
+from tts_engine import TTSEngine, prepare_edge_tts_text # type: ignore
 import re
 
 
@@ -66,7 +66,7 @@ def strip_markdown_links_for_tts(text: str) -> str:
     # 7. Лишние пробелы
     text = re.sub(r'[ \t]{2,}', ' ', text).strip()
     # 8. Если не осталось букв или цифр — не озвучивать
-    if not re.search(r'[a-zA-Zа-яА-ЯёЁ0-9]', text):
+    if not re.search(r'[a-zA-Zа-яА-ЯёЁәіңғүұқөһӘІҢҒҮҰҚӨҺ0-9]', text):
         return ""
     return text
 
@@ -157,7 +157,9 @@ def take_tts_chunks(buffer: str, *, final: bool = False, max_chars: int = TTS_MA
             candidate = candidate_source.strip()
             if re.fullmatch(r"\d+\.", candidate) or re.search(r"\bт\.е\.$", candidate, re.IGNORECASE):
                 continue
-            minimum = max(TTS_MIN_FRAGMENT_CHARS, first_chunk_min_chars if not chunks else 0)
+            # Allow a short complete first sentence (e.g. "Да, конечно.") to start TTS immediately
+            # instead of waiting for sentence 2; keep TTS_MIN_FRAGMENT_CHARS for subsequent chunks.
+            minimum = 10 if (not chunks and first_chunk_min_chars) else TTS_MIN_FRAGMENT_CHARS
             if len(candidate) >= minimum:
                 boundary_end = match.end()
                 break
@@ -236,10 +238,163 @@ def _read_nonnegative_env_int(name: str, default: int, *, minimum: int = 0) -> i
 EDGE_TTS_WORKERS = _read_nonnegative_env_int("EDGE_TTS_WORKERS", 2, minimum=1)
 EDGE_TTS_CONNECTION_LIMIT = asyncio.Semaphore(EDGE_TTS_WORKERS)
 EDGE_TTS_STAGGER_MS = _read_nonnegative_env_int("EDGE_TTS_STAGGER_MS", 0)
+EDGE_TTS_DEFAULT_VOICE = os.getenv("EDGE_TTS_DEFAULT_VOICE", "en-US-AvaMultilingualNeural").strip() or "en-US-AvaMultilingualNeural"
 EDGE_TTS_FALLBACK_VOICE = os.getenv("EDGE_TTS_FALLBACK_VOICE", "primary").strip()
+EDGE_TTS_HEDGE_DELAY_S = float(os.getenv("EDGE_TTS_HEDGE_DELAY_S", "2.8"))
 THESIS_DEFENSE_TTS_TIMEOUT_S = float(os.getenv("THESIS_DEFENSE_TTS_TIMEOUT_S", "5.0"))
 THESIS_DEFENSE_TTS_NOTICE = "озвучка недоступна"
 _EDGE_ACTIVE_SYNTHESES = 0
+
+
+def build_edge_recovery_plan(text_to_speak: str, selected_voice: str, defense_mode: bool) -> list:
+    """Build ordered Edge-TTS recovery stages strictly keeping one voice for the response."""
+    plan = [("primary", text_to_speak, selected_voice, 0.0)]
+    if defense_mode:
+        plan.append(("fallback_voice", text_to_speak, selected_voice, 0.2))
+    else:
+        plan.append(("fallback_voice", text_to_speak, selected_voice, 0.25))
+        plan.append(("fallback_voice", text_to_speak, selected_voice, 0.5))
+    split_parts = _split_edge_recovery_text(text_to_speak)
+    if split_parts:
+        plan.append(("split", split_parts, selected_voice, 0.0))
+    return plan
+
+
+async def synthesize_edge_hedged(
+    synth_factory,
+    *,
+    first_audio_timeout_s: float,
+    total_timeout_s: float,
+    hedge_delay_s: float = 0.0,
+    request_id: str = "-",
+    seq: Optional[int] = None,
+):
+    """Run Edge-TTS synthesis with optional hedged failover when a node stalls before first audio."""
+    started = time.perf_counter()
+
+    async def _cancel_tasks(*tasks):
+        pending = [t for t in tasks if t is not None and not t.done()]
+        for t in pending:
+            t.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    primary_event = asyncio.Event()
+    primary_task = asyncio.create_task(synth_factory(primary_event))
+    primary_wait = asyncio.create_task(primary_event.wait())
+    hedge_task = None
+    hedge_wait = None
+
+    try:
+        use_hedge = 0.0 < hedge_delay_s < first_audio_timeout_s
+        initial_wait = hedge_delay_s if use_hedge else first_audio_timeout_s
+
+        done, _ = await asyncio.wait(
+            {primary_task, primary_wait},
+            timeout=initial_wait,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+
+        if primary_task in done:
+            await _cancel_tasks(primary_wait)
+            result = await primary_task
+            if not result:
+                raise RuntimeError("Edge-TTS returned no audio")
+            return result
+        if primary_wait in done:
+            elapsed = time.perf_counter() - started
+            result = await asyncio.wait_for(primary_task, timeout=max(0.01, total_timeout_s - elapsed))
+            if not result:
+                raise RuntimeError("Edge-TTS returned no audio")
+            return result
+
+        if not use_hedge:
+            raise asyncio.TimeoutError(
+                f"No first audio byte within {first_audio_timeout_s:.1f} seconds"
+            )
+
+        logger.info(
+            "[TTS_TRACE] request=%s seq=%s event=edge_hedge_start delay_ms=%.1f",
+            request_id, seq if seq is not None else "-", (time.perf_counter() - started) * 1000,
+        )
+        hedge_event = asyncio.Event()
+        hedge_task = asyncio.create_task(synth_factory(hedge_event))
+        hedge_wait = asyncio.create_task(hedge_event.wait())
+
+        elapsed_so_far = time.perf_counter() - started
+        race_timeout = max(first_audio_timeout_s - elapsed_so_far, min(first_audio_timeout_s, 4.0))
+        race_deadline = time.perf_counter() + race_timeout
+
+        candidates = {
+            "primary": (primary_task, primary_wait),
+            "hedge": (hedge_task, hedge_wait),
+        }
+        active = {"primary", "hedge"}
+        last_error: Optional[BaseException] = None
+
+        while active:
+            remaining = race_deadline - time.perf_counter()
+            if remaining <= 0:
+                break
+            watch = set()
+            for name in active:
+                t, w = candidates[name]
+                watch.add(t)
+                watch.add(w)
+            done, _ = await asyncio.wait(
+                watch, timeout=remaining, return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                break
+
+            for name in list(active):
+                t, w = candidates[name]
+                if t in done:
+                    await _cancel_tasks(w)
+                    try:
+                        result = await t
+                        if not result:
+                            raise RuntimeError("Edge-TTS returned no audio")
+                    except asyncio.CancelledError:
+                        raise
+                    except BaseException as err:
+                        last_error = err
+                        active.discard(name)
+                        continue
+                    for other_name in list(active):
+                        if other_name != name:
+                            ot, ow = candidates[other_name]
+                            await _cancel_tasks(ot, ow)
+                    logger.info(
+                        "[TTS_TRACE] request=%s seq=%s event=edge_hedge_won winner=%s elapsed_ms=%.1f",
+                        request_id, seq if seq is not None else "-", name,
+                        (time.perf_counter() - started) * 1000,
+                    )
+                    return result
+
+                if w in done:
+                    for other_name in list(active):
+                        if other_name != name:
+                            ot, ow = candidates[other_name]
+                            await _cancel_tasks(ot, ow)
+                    logger.info(
+                        "[TTS_TRACE] request=%s seq=%s event=edge_hedge_won winner=%s elapsed_ms=%.1f",
+                        request_id, seq if seq is not None else "-", name,
+                        (time.perf_counter() - started) * 1000,
+                    )
+                    elapsed = time.perf_counter() - started
+                    result = await asyncio.wait_for(t, timeout=max(0.01, total_timeout_s - elapsed))
+                    if not result:
+                        raise RuntimeError("Edge-TTS returned no audio")
+                    return result
+
+        if last_error is not None and not active:
+            raise last_error
+        raise asyncio.TimeoutError(
+            f"No first audio byte within {time.perf_counter() - started:.1f} seconds"
+        )
+    finally:
+        await _cancel_tasks(primary_task, primary_wait, hedge_task, hedge_wait)
 
 
 def is_thesis_defense_mode(rag_provider: str, settings: dict) -> bool:
@@ -350,25 +505,26 @@ async def on_startup_prewarm():
         )
     warm_started = time.perf_counter()
 
-    async def _warm_edge_tts():
+    async def _warm_edge_tts(voice_name: str):
         audio_bytes = 0
         async for audio, _, _ in tts_engine.generate_audio_stream(
-            "Проверка голоса.", engine="edge-tts", voice="ru-RU-SvetlanaNeural",
+            "Проверка голоса.", engine="edge-tts", voice=voice_name,
             trace_id="startup", sentence_index=0,
         ):
             audio_bytes += len(audio)
         return audio_bytes
 
+    warm_voice = EDGE_TTS_DEFAULT_VOICE
     try:
-        warm_audio_bytes = await asyncio.wait_for(_warm_edge_tts(), timeout=10)
+        warm_audio_bytes = await asyncio.wait_for(_warm_edge_tts(warm_voice), timeout=10)
         logger.info(
-            "[TTS_TRACE] event=edge_warmup_complete audio_bytes=%d elapsed_ms=%.1f",
-            warm_audio_bytes, (time.perf_counter() - warm_started) * 1000,
+            "[TTS_TRACE] event=edge_warmup_complete voice=%s audio_bytes=%d elapsed_ms=%.1f",
+            warm_voice, warm_audio_bytes, (time.perf_counter() - warm_started) * 1000,
         )
     except Exception as error:
         logger.warning(
-            "[TTS_TRACE] event=edge_warmup_failed elapsed_ms=%.1f error=%s: %s",
-            (time.perf_counter() - warm_started) * 1000, type(error).__name__, error,
+            "[TTS_TRACE] event=edge_warmup_failed voice=%s elapsed_ms=%.1f error=%s: %s",
+            warm_voice, (time.perf_counter() - warm_started) * 1000, type(error).__name__, error,
         )
 
     # Keep the existing Whisper STT and intent-router warmup in the background.
@@ -1052,6 +1208,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 thesis_rag_mode=settings.get("thesisRagMode", "hybrid"),
                 thesis_user_role=settings.get("thesisUserRole", "public"),
                 thesis_voice_mode=bool(settings.get("thesisVoiceMode", True)),
+                thesis_ollama_model=settings.get("thesisOllamaModel") or "gemma4:e2b",
             )
             rag_duration = (time.perf_counter() - start_rag) * 1000
             logger.info(f"RAG took {rag_duration:.2f}ms")
@@ -1062,9 +1219,9 @@ async def websocket_endpoint(websocket: WebSocket):
             sentence_buffer = ""
             
             tts_mode = settings.get("ttsMode", "edge-tts")
-            lang_setting = (settings.get("language") or "RU").upper()
-            default_edge_voice = "ru-RU-SvetlanaNeural" if lang_setting == "RU" else ("kk-KZ-AigulNeural" if lang_setting == "KZ" else "en-US-AriaNeural")
-            selected_voice = settings.get("azureVoice") if tts_mode == "azure" else (settings.get("edgeVoice") or default_edge_voice)
+            if tts_mode == "azure":
+                tts_mode = "edge-tts"
+            selected_voice = settings.get("edgeVoice") or EDGE_TTS_DEFAULT_VOICE
             
             EMOTIONS = ["Happy", "Sad", "Surprised", "Angry", "Scared", "Blush", "Laugh", "Disgusted", "Thinking"]
             EMO_PATTERN = rf"\*({'|'.join(EMOTIONS)})\*"
@@ -1105,42 +1262,30 @@ async def websocket_endpoint(websocket: WebSocket):
                     results.append((b64, visemes, blendshapes))
                 return results
 
-            async def _synthesize_with_deadlines(text_to_speak: str, seq: int, voice: str):
+            async def _synthesize_with_deadlines(text_to_speak: str, seq: int, voice: str, *, allow_hedge: bool = True):
                 async with EDGE_TTS_CONNECTION_LIMIT:
-                    return await _synthesize_with_deadlines_limited(text_to_speak, seq, voice)
+                    return await _synthesize_with_deadlines_limited(
+                        text_to_speak, seq, voice, allow_hedge=allow_hedge,
+                    )
 
-            async def _synthesize_with_deadlines_limited(text_to_speak: str, seq: int, voice: str):
+            async def _synthesize_with_deadlines_limited(text_to_speak: str, seq: int, voice: str, *, allow_hedge: bool = True):
                 global _EDGE_ACTIVE_SYNTHESES
                 _EDGE_ACTIVE_SYNTHESES += 1
-                first_audio_event = asyncio.Event()
-                started = time.perf_counter()
                 total_timeout = max(25.0, 0.25 * len(text_to_speak))
-                synth_task = asyncio.create_task(
-                    _synthesize_tts_chunk(text_to_speak, seq, voice, first_audio_event)
-                )
-                first_audio_task = asyncio.create_task(first_audio_event.wait())
                 try:
-                    done, _ = await asyncio.wait(
-                        {synth_task, first_audio_task}, timeout=first_audio_timeout_s,
-                        return_when=asyncio.FIRST_COMPLETED,
+                    return await synthesize_edge_hedged(
+                        lambda ev: _synthesize_tts_chunk(text_to_speak, seq, voice, ev),
+                        first_audio_timeout_s=first_audio_timeout_s,
+                        total_timeout_s=total_timeout,
+                        hedge_delay_s=EDGE_TTS_HEDGE_DELAY_S if allow_hedge else 0.0,
+                        request_id=request_id,
+                        seq=seq,
                     )
-                    if not done:
-                        raise asyncio.TimeoutError(
-                            f"No first audio byte within {first_audio_timeout_s:.1f} seconds"
-                        )
-                    if synth_task in done:
-                        return await synth_task
-                    elapsed = time.perf_counter() - started
-                    return await asyncio.wait_for(synth_task, timeout=max(0.01, total_timeout - elapsed))
                 except BaseException as error:
                     try:
                         setattr(error, "edge_active_connections", _EDGE_ACTIVE_SYNTHESES)
                     except Exception:
                         pass
-                    for task in (synth_task, first_audio_task):
-                        if not task.done():
-                            task.cancel()
-                    await asyncio.gather(synth_task, first_audio_task, return_exceptions=True)
                     raise
                 finally:
                     _EDGE_ACTIVE_SYNTHESES = max(0, _EDGE_ACTIVE_SYNTHESES - 1)
@@ -1174,17 +1319,9 @@ async def websocket_endpoint(websocket: WebSocket):
                         stage = "primary"
                         parts_for_send = []
                         voice = selected_voice
-                        # Retries deliberately keep the primary voice for this response.
-                        fallback_voice = selected_voice
-                        recovery_plan = [("primary", text_to_speak, selected_voice, 0.0)]
-                        if not defense_mode:
-                            recovery_plan.extend(
-                                ("fallback_voice", text_to_speak, fallback_voice, 0.4)
-                                for _ in range(2)
-                            )
-                            split_parts = _split_edge_recovery_text(text_to_speak)
-                            if split_parts:
-                                recovery_plan.append(("split", split_parts, selected_voice, 0.0))
+                        recovery_plan = build_edge_recovery_plan(
+                            text_to_speak, selected_voice, defense_mode,
+                        )
 
                         for stage_name, payload, stage_voice, retry_delay in recovery_plan:
                             stage = stage_name
@@ -1195,10 +1332,26 @@ async def websocket_endpoint(websocket: WebSocket):
                                 produced = []
                                 try:
                                     for part_index, part_text in enumerate(payload):
-                                        attempts += 1
-                                        part_audio = await _synthesize_with_deadlines(part_text, seq, stage_voice)
-                                        if not part_audio:
-                                            raise RuntimeError("Edge-TTS returned no audio for split part")
+                                        part_audio = None
+                                        part_err = None
+                                        for part_try in range(2):
+                                            if part_try > 0:
+                                                await asyncio.sleep(0.25)
+                                            attempts += 1
+                                            try:
+                                                part_audio = await _synthesize_with_deadlines(
+                                                    part_text, seq, stage_voice, allow_hedge=(part_try == 0),
+                                                )
+                                                if not part_audio:
+                                                    raise RuntimeError("Edge-TTS returned no audio for split part")
+                                                part_err = None
+                                                break
+                                            except asyncio.CancelledError:
+                                                raise
+                                            except Exception as err:
+                                                part_err = err
+                                        if part_err is not None or not part_audio:
+                                            raise part_err or RuntimeError("Edge-TTS returned no audio for split part")
                                         produced.extend((a, v, b, part_index, 2) for a, v, b in part_audio)
                                     parts_for_send = produced
                                     last_error = None
@@ -1444,7 +1597,7 @@ async def websocket_endpoint(websocket: WebSocket):
                                 first_chunk_min_chars=25 if chunks_spoken_count == 0 else 0,
                             )
                             for ready_text in ready_chunks:
-                                cleaned = strip_markdown_links_for_tts(ready_text)
+                                cleaned = prepare_edge_tts_text(strip_markdown_links_for_tts(ready_text))
                                 if cleaned:
                                     chunks_spoken_count += 1
                                     _enqueue_tts(cleaned)
@@ -1501,7 +1654,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         sentence_buffer.strip(), final=True, max_chars=TTS_MAX_CHARS,
                     )
                     for final_text in final_chunks:
-                        cleaned = strip_markdown_links_for_tts(final_text)
+                        cleaned = prepare_edge_tts_text(strip_markdown_links_for_tts(final_text))
                         if cleaned:
                             chunks_spoken_count += 1
                             _enqueue_tts(cleaned)

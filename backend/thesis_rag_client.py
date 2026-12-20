@@ -49,6 +49,7 @@ async def ask_thesis_rag(
     voice_mode: bool = True,
     top_k: int = 5,
     base_url: Optional[str] = None,
+    ollama_model: Optional[str] = None,
 ) -> Dict[str, Any]:
     url = (base_url or DEFAULT_THESIS_RAG_URL).rstrip("/") + "/ask"
     body = {
@@ -59,6 +60,8 @@ async def ask_thesis_rag(
         "sanitize": True,
         "voice_mode": bool(voice_mode),
     }
+    if ollama_model:
+        body["ollama_model"] = str(ollama_model).strip()
     timeout = aiohttp.ClientTimeout(total=60)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.post(url, json=body) as resp:

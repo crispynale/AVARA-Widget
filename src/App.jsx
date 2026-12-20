@@ -4,6 +4,7 @@ import { ArrowLeft, ChevronDown, ChevronUp, ExternalLink, FileText, Globe, Messa
 import AvatarCanvas from './components/Avatar';
 import PhysicsClearOverlay from './components/PhysicsClearOverlay';
 import Settings from './components/Settings';
+import { getUiText } from './components/uiI18n';
 import { AudioService } from './services/audio';
 import { AvatarLoader } from './services/AvatarLoader';
 import { ChatWebSocket, sendAudioForSTT } from './services/backend';
@@ -199,6 +200,7 @@ export default function App({ isExtension = isExtensionEnvironment }) {
   const autoScrollTranscriptRef = useRef(true);
   const standaloneHostRef = useRef(null);
   const activeSettings = previewSettings || settings;
+  const ui = getUiText(activeSettings.language);
   const showAvatar = activeSettings.showAvatar !== false;
   const displayStatus = isAwaitingResponse
     ? 'thinking'
@@ -488,8 +490,8 @@ export default function App({ isExtension = isExtensionEnvironment }) {
           style={!isOpen ? { display: 'none' } : undefined}
           aria-label="Чат с AI-ассистентом"
         >
-      <div className="widget-topbar">{panelMode === 'settings' ? <div className="widget-brand widget-brand--settings"><button className="widget-icon-button" onClick={closeSettings} aria-label="Вернуться к чату"><ArrowLeft size={18} /></button><span>Настройки</span></div> : <div className="widget-brand"><span className={`connection-dot ${isConnected ? 'connection-dot--ready' : ''}`} /><span>Nika</span><small>{STATUS_LABELS[displayStatus] || STATUS_LABELS.idle}</small></div>}<div className="widget-actions">
-        {panelMode === 'chat' && <><button className="widget-icon-button" onClick={toggleAudio} title={audioEnabled ? 'Выключить голос' : 'Включить голос'}>{audioEnabled ? <Volume2 size={17} /> : <VolumeX size={17} />}</button><button className="widget-icon-button" onClick={() => setPanelMode('settings')} title="Настройки"><SettingsIcon size={17} /></button>{messages.length > 0 && <button className="widget-icon-button widget-icon-button--danger" onClick={clearChat} title="Очистить чат"><Trash2 size={16} /></button>}</>}
+      <div className="widget-topbar">{panelMode === 'settings' ? <div className="widget-brand widget-brand--settings"><button className="widget-icon-button" onClick={closeSettings} aria-label={ui.topbar.backToChat}><ArrowLeft size={18} /></button><span>{ui.topbar.settings}</span></div> : <div className="widget-brand"><span className={`connection-dot ${isConnected ? 'connection-dot--ready' : ''}`} /><span>Nika</span><small>{ui.status[displayStatus] || ui.status.idle}</small></div>}<div className="widget-actions">
+        {panelMode === 'chat' && <><button className="widget-icon-button" onClick={toggleAudio} title={audioEnabled ? ui.topbar.muteVoice : ui.topbar.unmuteVoice}>{audioEnabled ? <Volume2 size={17} /> : <VolumeX size={17} />}</button><button className="widget-icon-button" onClick={() => setPanelMode('settings')} title={ui.topbar.settings}><SettingsIcon size={17} /></button>{messages.length > 0 && <button className="widget-icon-button widget-icon-button--danger" onClick={clearChat} title={ui.topbar.clearChat}><Trash2 size={16} /></button>}</>}
         <button className="widget-icon-button" onClick={() => handleSetOpen(false)} title="Свернуть"><ChevronDown size={18} /></button>
       </div></div>
       {panelMode === 'settings' && (
@@ -551,13 +553,13 @@ export default function App({ isExtension = isExtensionEnvironment }) {
         )}
         <form className="widget-composer" onSubmit={(event) => { event.preventDefault(); submit(input); }}>
           <button type="button" className={`widget-round-button ${isRecording ? 'widget-round-button--active' : ''}`} disabled={!isConnected} onPointerDown={startRecording} onPointerUp={finishRecording} onPointerLeave={finishRecording} aria-label="Удерживайте для записи" title="Удерживайте для записи">{isRecording ? <span className="recording-bars" /> : <Mic size={18} />}</button>
-          <input value={input} onChange={(event) => setInput(event.target.value)} placeholder={isConnected ? 'Напишите сообщение...' : 'Подключение к серверу...'} disabled={!isConnected} aria-label="Сообщение" />
+          <input value={input} onChange={(event) => setInput(event.target.value)} placeholder={isConnected ? ui.topbar.inputPlaceholder : '...'} disabled={!isConnected} aria-label={ui.topbar.inputPlaceholder} />
           {status === 'thinking' || isSpeaking ? (
-            <button type="button" className="widget-round-button widget-round-button--stop" onClick={stopSpeaking} aria-label="Остановить ответ" title="Остановить ответ">
+            <button type="button" className="widget-round-button widget-round-button--stop" onClick={stopSpeaking} aria-label="Stop" title="Stop">
               <Square size={14} fill="currentColor" />
             </button>
           ) : (
-            <button type="submit" className="widget-round-button widget-round-button--send" disabled={!isConnected || !input.trim()} aria-label="Отправить" title="Отправить">
+            <button type="submit" className="widget-round-button widget-round-button--send" disabled={!isConnected || !input.trim()} aria-label={ui.topbar.send} title={ui.topbar.send}>
               <Send size={17} />
             </button>
           )}
