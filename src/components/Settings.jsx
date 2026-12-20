@@ -11,12 +11,16 @@ const Collapsible = ({ open, children }) => (
       display: 'grid',
       gridTemplateRows: open ? '1fr' : '0fr',
       opacity: open ? 1 : 0,
-      transition: 'grid-template-rows 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease',
+      marginBottom: open ? 13 : 0,
+      width: '100%',
+      minWidth: 0,
+      boxSizing: 'border-box',
+      transition: 'grid-template-rows 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, margin-bottom 0.24s ease',
       pointerEvents: open ? 'auto' : 'none',
     }}
     aria-hidden={!open}
   >
-    <div style={{ overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div style={{ overflow: 'hidden', minWidth: 0, width: '100%', boxSizing: 'border-box' }}>
       {children}
     </div>
   </div>
@@ -120,10 +124,10 @@ const ThesisDocUploader = ({ ragUrl, uploaderRole, tKnow, tAct }) => {
   const statusColor = status.kind === 'ok' ? '#4ade80' : status.kind === 'err' ? '#f87171' : status.kind === 'warn' ? '#fbbf24' : 'rgba(226,232,240,0.75)';
 
   return (
-    <div className="settings-field" style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 12, marginTop: 4 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+    <div className="settings-field" style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 12, marginTop: 2, width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
         <span className="settings-field__label" style={{ margin: 0 }}>{tKnow.uploadTitle}</span>
-        <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 999, background: 'rgba(79,140,255,0.16)', color: '#93c5fd', fontWeight: 600 }}>
+        <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 999, background: 'rgba(79,140,255,0.16)', color: '#93c5fd', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}>
           {tKnow.uploadRoleBadge}: {uploaderRole}
         </span>
       </div>
@@ -138,26 +142,27 @@ const ThesisDocUploader = ({ ragUrl, uploaderRole, tKnow, tAct }) => {
         onDrop={(e) => { e.preventDefault(); setDragOver(false); pickFile(e.dataTransfer?.files?.[0] || null); }}
         style={{
           display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
-          padding: '10px 14px', borderRadius: 14,
+          width: '100%', maxWidth: '100%', boxSizing: 'border-box', minWidth: 0,
+          padding: '10px 12px', borderRadius: 12,
           border: `1px dashed ${dragOver ? '#60a5fa' : file ? 'rgba(96,165,250,0.55)' : 'rgba(255,255,255,0.16)'}`,
           background: dragOver ? 'rgba(59,130,246,0.14)' : 'rgba(255,255,255,0.04)',
           cursor: busy ? 'wait' : 'pointer', transition: 'all 0.18s ease',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
           <div style={{
-            width: 32, height: 32, borderRadius: 10, flexShrink: 0,
+            width: 30, height: 30, borderRadius: 9, flexShrink: 0,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             background: file ? 'rgba(59,130,246,0.22)' : 'rgba(255,255,255,0.07)',
             color: file ? '#93c5fd' : 'rgba(226,232,240,0.8)',
           }}>
-            {file ? <FileText size={16} /> : <Upload size={16} />}
+            {file ? <FileText size={15} /> : <Upload size={15} />}
           </div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 13, fontWeight: 600, color: '#f1f5f9', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 600, color: '#f1f5f9', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {file ? file.name : tKnow.uploadPick}
             </div>
-            <div style={{ fontSize: 11, color: 'rgba(148,163,184,0.85)' }}>
+            <div style={{ fontSize: 11, color: 'rgba(148,163,184,0.85)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {file ? `${(file.size / 1024).toFixed(1)} ${tKnow.uploadReady}` : tKnow.uploadSub}
             </div>
           </div>
@@ -177,19 +182,19 @@ const ThesisDocUploader = ({ ragUrl, uploaderRole, tKnow, tAct }) => {
           </button>
         )}
       </div>
-      <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
-        <select value={docRole} onChange={(e) => setDocRole(e.target.value)} style={{ flex: 1 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 8, marginTop: 4, width: '100%', boxSizing: 'border-box' }}>
+        <select value={docRole} onChange={(e) => setDocRole(e.target.value)} style={{ width: '100%', boxSizing: 'border-box' }}>
           <option value="public">{tKnow.uploadAccess}: public</option>
           <option value="staff">{tKnow.uploadAccess}: staff</option>
           <option value="hr">{tKnow.uploadAccess}: hr</option>
           {uploaderRole === 'management' && <option value="management">{tKnow.uploadAccess}: management</option>}
         </select>
-        <button type="button" className="settings-button settings-button--primary" disabled={busy || !file} onClick={handleUpload} style={{ minWidth: 112, opacity: (busy || !file) ? 0.55 : 1 }}>
+        <button type="button" className="settings-button settings-button--primary" disabled={busy || !file} onClick={handleUpload} style={{ width: '100%', opacity: (busy || !file) ? 0.55 : 1 }}>
           {busy ? tAct.indexing : tAct.upload}
         </button>
       </div>
       {status.text && (
-        <span className="settings-field__hint" style={{ color: statusColor, marginTop: 6, display: 'block' }}>{status.text}</span>
+        <span className="settings-field__hint" style={{ color: statusColor, marginTop: 4, display: 'block', wordBreak: 'break-word' }}>{status.text}</span>
       )}
     </div>
   );
