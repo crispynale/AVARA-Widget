@@ -315,7 +315,6 @@ export default function Settings({ settings, onSave, onCancel }) {
               <Collapsible open={canUpload}>
                 <ThesisDocUploader ragUrl={draft.thesisRagUrl || 'http://127.0.0.1:8090'} uploaderRole={draft.thesisUserRole || 'public'} tKnow={t.knowledge} tAct={t.actions} />
               </Collapsible>
-              <Toggle checked={draft.thesisVoiceMode !== false} onChange={(value) => update('thesisVoiceMode', value)} label={t.knowledge.voiceMode} hint={t.knowledge.voiceModeHint} />
               <Field label={t.knowledge.ragUrl}>
                 <input value={draft.thesisRagUrl || 'http://127.0.0.1:8090'} onChange={input('thesisRagUrl')} placeholder="http://127.0.0.1:8090" />
               </Field>
