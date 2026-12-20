@@ -1,9 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, Upload, FileText, X } from 'lucide-react';
+import { Eye, EyeOff, Upload, FileText, X, ChevronDown, Check } from 'lucide-react';
 import AvatarSelector from './AvatarSelector';
 import VectorStoreManager from './VectorStoreManager';
 import { getAssetUrl, isExtensionEnvironment } from '../utils/assets';
 import { getUiText } from './uiI18n';
+
+const FALLBACK_OLLAMA_MODELS = [
+  { value: 'gemma4:e2b', label: 'gemma4:e2b (recommended)' },
+  { value: 'qwen2.5:7b', label: 'qwen2.5:7b (Q4)' },
+  { value: 'qwen2.5:3b', label: 'qwen2.5:3b (fast)' },
+  { value: 'llama3.1:8b', label: 'llama3.1:8b (Q4)' },
+];
 
 const Collapsible = ({ open, children }) => (
   <div
@@ -22,18 +29,151 @@ const Collapsible = ({ open, children }) => (
     }}
     aria-hidden={!open}
   >
-    <div style={{ overflow: 'hidden', minWidth: 0, width: '100%', boxSizing: 'border-box', padding: open ? '3px 3px 4px' : '0 3px' }}>
+    <div style={{ overflow: open ? 'visible' : 'hidden', minWidth: 0, width: '100%', boxSizing: 'border-box', padding: open ? '3px 3px 4px' : '0 3px' }}>
       {children}
     </div>
   </div>
 );
 
+const CustomSelect = ({ value, onChange, options, disabled = false }) => {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const selected = options.find((o) => o.value === value) || options[0] || { value, label: String(value || '') };
+
+  return (
+    <div ref={wrapRef} style={{ position: 'relative', width: '100%', minWidth: 0, boxSizing: 'border-box', zIndex: open ? 60 : 'auto' }}>
+      <button
+        type="button"
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => !disabled && setOpen((v) => !v)}
+        style={{
+          width: '100%',
+          minHeight: 38,
+          padding: '8px 12px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          borderRadius: open ? '11px 11px 6px 6px' : '11px',
+          border: `1px solid ${open ? '#5d93ff' : 'rgba(201, 218, 255, 0.16)'}`,
+          background: open ? 'rgba(22, 34, 59, 0.96)' : 'rgba(255, 255, 255, 0.075)',
+          boxShadow: open ? '0 0 0 2px rgba(93, 147, 255, 0.28)' : 'none',
+          color: '#f5f8ff',
+          fontSize: 13,
+          fontWeight: 500,
+          fontFamily: 'inherit',
+          textAlign: 'left',
+          cursor: disabled ? 'not-allowed' : 'pointer',
+          opacity: disabled ? 0.55 : 1,
+          transition: 'border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease, border-radius 0.16s ease',
+          boxSizing: 'border-box',
+        }}
+      >
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: 1 }}>
+          {selected.label}
+        </span>
+        <ChevronDown
+          size={15}
+          style={{
+            flexShrink: 0,
+            color: '#bdd2ff',
+            transform: open ? 'rotate(180deg)' : 'rotate(0deg)',
+            transition: 'transform 0.18s ease',
+          }}
+        />
+      </button>
+
+      {open && (
+        <div
+          role="listbox"
+          style={{
+            position: 'absolute',
+            top: 'calc(100% + 4px)',
+            left: 0,
+            right: 0,
+            width: '100%',
+            boxSizing: 'border-box',
+            background: '#0f172a',
+            border: '1px solid rgba(140, 185, 255, 0.28)',
+            borderRadius: 12,
+            padding: 4,
+            boxShadow: '0 14px 32px rgba(2, 6, 23, 0.65)',
+            maxHeight: 210,
+            overflowY: 'auto',
+            zIndex: 70,
+          }}
+        >
+          {options.map((opt) => {
+            const isSel = opt.value === value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="option"
+                aria-selected={isSel}
+                onClick={() => {
+                  onChange(opt.value);
+                  setOpen(false);
+                }}
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  border: 'none',
+                  background: isSel ? 'rgba(93, 147, 255, 0.22)' : 'transparent',
+                  color: isSel ? '#ffffff' : 'rgba(226, 232, 240, 0.9)',
+                  fontSize: 12.5,
+                  fontWeight: isSel ? 600 : 500,
+                  fontFamily: 'inherit',
+                  textAlign: 'left',
+                  lineHeight: 1.3,
+                  cursor: 'pointer',
+                  transition: 'background 0.12s ease',
+                  boxSizing: 'border-box',
+                }}
+                onMouseEnter={(e) => { if (!isSel) e.currentTarget.style.background = 'rgba(255, 255, 255, 0.07)'; }}
+                onMouseLeave={(e) => { if (!isSel) e.currentTarget.style.background = 'transparent'; }}
+              >
+                <span style={{ minWidth: 0, flex: 1, wordBreak: 'break-word' }}>{opt.label}</span>
+                {isSel && <Check size={14} style={{ flexShrink: 0, color: '#60a5fa' }} />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const Field = ({ label, children, hint }) => (
-  <label className="settings-field">
+  <div className="settings-field">
     <span className="settings-field__label">{label}</span>
     {children}
     {hint && <span className="settings-field__hint">{hint}</span>}
-  </label>
+  </div>
 );
 
 const Toggle = ({ checked, onChange, label, hint }) => (
@@ -124,6 +264,12 @@ const ThesisDocUploader = ({ ragUrl, uploaderRole, tKnow, tAct }) => {
   };
 
   const statusColor = status.kind === 'ok' ? '#4ade80' : status.kind === 'err' ? '#f87171' : status.kind === 'warn' ? '#fbbf24' : 'rgba(226,232,240,0.75)';
+  const accessOptions = [
+    { value: 'public', label: `${tKnow.uploadAccess}: public` },
+    { value: 'staff', label: `${tKnow.uploadAccess}: staff` },
+    { value: 'hr', label: `${tKnow.uploadAccess}: hr` },
+    ...(uploaderRole === 'management' ? [{ value: 'management', label: `${tKnow.uploadAccess}: management` }] : []),
+  ];
 
   return (
     <div className="settings-field" style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 12, marginTop: 2, width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
@@ -185,12 +331,7 @@ const ThesisDocUploader = ({ ragUrl, uploaderRole, tKnow, tAct }) => {
         )}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 8, marginTop: 4, width: '100%', boxSizing: 'border-box' }}>
-        <select value={docRole} onChange={(e) => setDocRole(e.target.value)} style={{ width: '100%', boxSizing: 'border-box' }}>
-          <option value="public">{tKnow.uploadAccess}: public</option>
-          <option value="staff">{tKnow.uploadAccess}: staff</option>
-          <option value="hr">{tKnow.uploadAccess}: hr</option>
-          {uploaderRole === 'management' && <option value="management">{tKnow.uploadAccess}: management</option>}
-        </select>
+        <CustomSelect value={docRole} onChange={setDocRole} options={accessOptions} />
         <button type="button" className="settings-button settings-button--primary" disabled={busy || !file} onClick={handleUpload} style={{ width: '100%', opacity: (busy || !file) ? 0.55 : 1 }}>
           {busy ? tAct.indexing : tAct.upload}
         </button>
@@ -205,7 +346,28 @@ const ThesisDocUploader = ({ ragUrl, uploaderRole, tKnow, tAct }) => {
 export default function Settings({ settings, onSave, onCancel }) {
   const [draft, setDraft] = useState(settings);
   const [tab, setTab] = useState('general');
+  const [ollamaOptions, setOllamaOptions] = useState(FALLBACK_OLLAMA_MODELS);
   useEffect(() => setDraft(settings), [settings]);
+
+  // Fetch actually installed local Ollama models (falls back cleanly if Ollama is offline)
+  useEffect(() => {
+    let active = true;
+    fetch('http://127.0.0.1:11434/api/tags')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!active || !d || !Array.isArray(d.models) || !d.models.length) return;
+        const fetched = d.models
+          .map((m) => String(m.name || '').trim())
+          .filter(Boolean)
+          .map((name) => ({
+            value: name,
+            label: name.startsWith('gemma4:e2b') ? `${name} (recommended)` : name,
+          }));
+        if (fetched.length) setOllamaOptions(fetched);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   const update = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
   const input = (key) => (event) => update(key, event.target.value);
@@ -218,11 +380,17 @@ export default function Settings({ settings, onSave, onCancel }) {
 
   const tabs = [
     { id: 'general', label: t.tabs.general },
-    { id: 'knowledge', label: t.tabs.knowledge },
     { id: 'ai', label: t.tabs.ai },
+    { id: 'knowledge', label: t.tabs.knowledge },
     { id: 'voice', label: t.tabs.voice },
   ];
   const submit = (event) => { event.preventDefault(); onSave(draft); };
+
+  const aiModelValue = draft.model === 'azure-openai' ? 'gpt-6-luna' : (draft.model || 'gpt-4o-mini');
+  const ensureModelInList = (val) => {
+    if (!val || ollamaOptions.some((o) => o.value === val)) return ollamaOptions;
+    return [{ value: val, label: val }, ...ollamaOptions];
+  };
 
   return (
     <form className="settings-panel settings-panel--tabs" onSubmit={submit}>
@@ -238,18 +406,26 @@ export default function Settings({ settings, onSave, onCancel }) {
           <section className="settings-section">
             <div className="settings-section__heading"><span>{t.general.title}</span><small>{t.general.sub}</small></div>
             <Field label={t.general.language}>
-              <select value={draft.language || 'RU'} onChange={input('language')}>
-                <option value="RU">Русский (RU)</option>
-                <option value="EN">English (EN)</option>
-                <option value="KZ">Қазақ тілі (KZ)</option>
-              </select>
+              <CustomSelect
+                value={draft.language || 'RU'}
+                onChange={(v) => update('language', v)}
+                options={[
+                  { value: 'RU', label: 'Русский (RU)' },
+                  { value: 'EN', label: 'English (EN)' },
+                  { value: 'KZ', label: 'Қазақ тілі (KZ)' },
+                ]}
+              />
             </Field>
             <Field label={t.general.widgetSize} hint={t.general.widgetSizeHint}>
-              <select value={draft.widgetSize || 'medium'} onChange={input('widgetSize')}>
-                <option value="small">{t.general.sizeSmall}</option>
-                <option value="medium">{t.general.sizeMedium}</option>
-                <option value="large">{t.general.sizeLarge}</option>
-              </select>
+              <CustomSelect
+                value={draft.widgetSize || 'medium'}
+                onChange={(v) => update('widgetSize', v)}
+                options={[
+                  { value: 'small', label: t.general.sizeSmall },
+                  { value: 'medium', label: t.general.sizeMedium },
+                  { value: 'large', label: t.general.sizeLarge },
+                ]}
+              />
             </Field>
             <Toggle checked={showAvatarOn} onChange={(value) => update('showAvatar', value)} label={t.general.showAvatar} hint={t.general.showAvatarHint} />
             <Collapsible open={showAvatarOn}>
@@ -261,10 +437,14 @@ export default function Settings({ settings, onSave, onCancel }) {
               </Field>
               {!isExtensionEnvironment && (
                 <Field label={t.general.camera} hint={t.general.cameraHint}>
-                  <select value={draft.cameraType || 'perspective'} onChange={input('cameraType')}>
-                    <option value="perspective">{t.general.camPersp}</option>
-                    <option value="orthographic">{t.general.camOrtho}</option>
-                  </select>
+                  <CustomSelect
+                    value={draft.cameraType || 'perspective'}
+                    onChange={(v) => update('cameraType', v)}
+                    options={[
+                      { value: 'perspective', label: t.general.camPersp },
+                      { value: 'orthographic', label: t.general.camOrtho },
+                    ]}
+                  />
                 </Field>
               )}
               <Toggle checked={draft.emotionsEnabled !== false} onChange={(value) => update('emotionsEnabled', value)} label={t.general.emotions} hint={t.general.emotionsHint} />
@@ -273,43 +453,88 @@ export default function Settings({ settings, onSave, onCancel }) {
           </section>
         )}
 
+        {tab === 'ai' && (
+          <section className="settings-section">
+            <div className="settings-section__heading"><span>{t.ai.title}</span><small>{t.ai.sub}</small></div>
+            <Field label={t.ai.provider}>
+              <CustomSelect
+                value={aiModelValue}
+                onChange={(v) => update('model', v)}
+                options={[
+                  { value: 'gpt-4o-mini', label: 'OpenAI GPT-4o mini' },
+                  { value: 'gpt-4o', label: 'OpenAI GPT-4o' },
+                  { value: 'gpt-6-luna', label: 'OpenAI GPT-6 Luna' },
+                  { value: 'ollama', label: 'Ollama (Local)' },
+                ]}
+              />
+            </Field>
+            <Collapsible open={String(aiModelValue).startsWith('gpt')}>
+              <Field label={t.ai.openaiKey}><Secret value={draft.openaiKey} onChange={input('openaiKey')} placeholder="sk-…" tAi={t.ai} /></Field>
+            </Collapsible>
+            <Collapsible open={aiModelValue === 'ollama'}>
+              <Field label={t.ai.ollamaModel}>
+                <CustomSelect
+                  value={draft.ollamaModel || 'gemma4:e2b'}
+                  onChange={(v) => update('ollamaModel', v)}
+                  options={ensureModelInList(draft.ollamaModel || 'gemma4:e2b')}
+                />
+              </Field>
+            </Collapsible>
+            <Field label={`${t.ai.temperature}: ${draft.temperature ?? 0.7}`}>
+              <input className="settings-range" type="range" min="0" max="1" step="0.1" value={draft.temperature ?? 0.7} onChange={(event) => update('temperature', Number(event.target.value))} />
+            </Field>
+            <Field label={t.ai.systemPrompt}><textarea rows="7" value={draft.systemPrompt || ''} onChange={input('systemPrompt')} /></Field>
+          </section>
+        )}
+
         {tab === 'knowledge' && (
           <section className="settings-section">
             <div className="settings-section__heading"><span>{t.knowledge.title}</span><small>{t.knowledge.sub}</small></div>
             <Field label={t.knowledge.provider}>
-              <select value={draft.ragProvider || 'openai'} onChange={input('ragProvider')}>
-                <option value="none">{t.knowledge.optNone}</option>
-                <option value="thesis">{t.knowledge.optThesis}</option>
-                <option value="openai">{t.knowledge.optOpenai}</option>
-                <option value="local">{t.knowledge.optLocal}</option>
-              </select>
+              <CustomSelect
+                value={draft.ragProvider || 'openai'}
+                onChange={(v) => update('ragProvider', v)}
+                options={[
+                  { value: 'none', label: t.knowledge.optNone },
+                  { value: 'thesis', label: t.knowledge.optThesis },
+                  { value: 'openai', label: t.knowledge.optOpenai },
+                  { value: 'local', label: t.knowledge.optLocal },
+                ]}
+              />
             </Field>
 
             <Collapsible open={isThesis}>
               <Field label={t.knowledge.ragMode}>
-                <select value={draft.thesisRagMode || 'hybrid'} onChange={input('thesisRagMode')}>
-                  <option value="hybrid">{t.knowledge.modeHybrid}</option>
-                  <option value="local">{t.knowledge.modeLocal}</option>
-                  <option value="cloud">{t.knowledge.modeCloud}</option>
-                </select>
+                <CustomSelect
+                  value={draft.thesisRagMode || 'hybrid'}
+                  onChange={(v) => update('thesisRagMode', v)}
+                  options={[
+                    { value: 'hybrid', label: t.knowledge.modeHybrid },
+                    { value: 'local', label: t.knowledge.modeLocal },
+                    { value: 'cloud', label: t.knowledge.modeCloud },
+                  ]}
+                />
               </Field>
               <Collapsible open={isThesisLocal}>
                 <Field label={t.knowledge.localModel} hint={t.knowledge.localModelHint}>
-                  <select value={draft.thesisOllamaModel || 'gemma4:e2b'} onChange={input('thesisOllamaModel')}>
-                    <option value="gemma4:e2b">gemma4:e2b (recommended, think=off)</option>
-                    <option value="qwen2.5:7b">qwen2.5:7b (Q4)</option>
-                    <option value="qwen2.5:3b">qwen2.5:3b (fast)</option>
-                    <option value="llama3.1:8b">llama3.1:8b (Q4)</option>
-                  </select>
+                  <CustomSelect
+                    value={draft.thesisOllamaModel || 'gemma4:e2b'}
+                    onChange={(v) => update('thesisOllamaModel', v)}
+                    options={ensureModelInList(draft.thesisOllamaModel || 'gemma4:e2b')}
+                  />
                 </Field>
               </Collapsible>
               <Field label={t.knowledge.role}>
-                <select value={draft.thesisUserRole || 'public'} onChange={input('thesisUserRole')}>
-                  <option value="public">{t.knowledge.rolePublic}</option>
-                  <option value="staff">{t.knowledge.roleStaff}</option>
-                  <option value="hr">{t.knowledge.roleHr}</option>
-                  <option value="management">{t.knowledge.roleMgmt}</option>
-                </select>
+                <CustomSelect
+                  value={draft.thesisUserRole || 'public'}
+                  onChange={(v) => update('thesisUserRole', v)}
+                  options={[
+                    { value: 'public', label: t.knowledge.rolePublic },
+                    { value: 'staff', label: t.knowledge.roleStaff },
+                    { value: 'hr', label: t.knowledge.roleHr },
+                    { value: 'management', label: t.knowledge.roleMgmt },
+                  ]}
+                />
               </Field>
               <Collapsible open={canUpload}>
                 <ThesisDocUploader ragUrl={draft.thesisRagUrl || 'http://127.0.0.1:8090'} uploaderRole={draft.thesisUserRole || 'public'} tKnow={t.knowledge} tAct={t.actions} />
@@ -328,43 +553,25 @@ export default function Settings({ settings, onSave, onCancel }) {
           </section>
         )}
 
-        {tab === 'ai' && (
-          <section className="settings-section">
-            <div className="settings-section__heading"><span>{t.ai.title}</span><small>{t.ai.sub}</small></div>
-            <Field label={t.ai.provider}>
-              <select value={draft.model === 'azure-openai' ? 'gpt-6-luna' : (draft.model || 'gpt-4o-mini')} onChange={input('model')}>
-                <option value="gpt-4o-mini">OpenAI GPT-4o mini</option>
-                <option value="gpt-4o">OpenAI GPT-4o</option>
-                <option value="gpt-6-luna">OpenAI GPT-6 Luna</option>
-                <option value="ollama">Ollama (Local)</option>
-              </select>
-            </Field>
-            <Collapsible open={String(draft.model || '').startsWith('gpt')}>
-              <Field label={t.ai.openaiKey}><Secret value={draft.openaiKey} onChange={input('openaiKey')} placeholder="sk-…" tAi={t.ai} /></Field>
-            </Collapsible>
-            <Collapsible open={draft.model === 'ollama'}>
-              <Field label={t.ai.ollamaModel}><input value={draft.ollamaModel || ''} onChange={input('ollamaModel')} placeholder="gemma4:e2b" /></Field>
-            </Collapsible>
-            <Field label={`${t.ai.temperature}: ${draft.temperature ?? 0.7}`}>
-              <input className="settings-range" type="range" min="0" max="1" step="0.1" value={draft.temperature ?? 0.7} onChange={(event) => update('temperature', Number(event.target.value))} />
-            </Field>
-            <Field label={t.ai.systemPrompt}><textarea rows="7" value={draft.systemPrompt || ''} onChange={input('systemPrompt')} /></Field>
-          </section>
-        )}
-
         {tab === 'voice' && (
           <section className="settings-section">
             <div className="settings-section__heading"><span>{t.voice.title}</span><small>{t.voice.sub}</small></div>
             <Field label={t.voice.stt}>
-              <select value="base" onChange={input('sttModel')}>
-                <option value="base">{t.voice.sttWhisper}</option>
-              </select>
+              <CustomSelect
+                value="base"
+                onChange={(v) => update('sttModel', v)}
+                options={[{ value: 'base', label: t.voice.sttWhisper }]}
+              />
             </Field>
             <Field label={t.voice.tts}>
-              <select value={draft.ttsMode === 'azure' ? 'edge-tts' : (draft.ttsMode || 'edge-tts')} onChange={input('ttsMode')}>
-                <option value="edge-tts">Edge TTS</option>
-                <option value="elevenlabs">ElevenLabs</option>
-              </select>
+              <CustomSelect
+                value={draft.ttsMode === 'azure' ? 'edge-tts' : (draft.ttsMode || 'edge-tts')}
+                onChange={(v) => update('ttsMode', v)}
+                options={[
+                  { value: 'edge-tts', label: 'Edge TTS' },
+                  { value: 'elevenlabs', label: 'ElevenLabs' },
+                ]}
+              />
             </Field>
             <Collapsible open={draft.ttsMode === 'elevenlabs'}>
               <Field label={t.voice.elKey}><Secret value={draft.elevenlabsKey} onChange={input('elevenlabsKey')} placeholder="ElevenLabs API key" tAi={t.ai} /></Field>
@@ -375,9 +582,11 @@ export default function Settings({ settings, onSave, onCancel }) {
             </Collapsible>
             <Collapsible open={showAvatarOn}>
               <Field label={t.voice.lipsync}>
-                <select value="ovr" onChange={input('lipsyncMode')}>
-                  <option value="ovr">{t.voice.lipsyncOvr}</option>
-                </select>
+                <CustomSelect
+                  value="ovr"
+                  onChange={(v) => update('lipsyncMode', v)}
+                  options={[{ value: 'ovr', label: t.voice.lipsyncOvr }]}
+                />
               </Field>
             </Collapsible>
           </section>
