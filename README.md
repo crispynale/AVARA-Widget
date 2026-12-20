@@ -60,7 +60,9 @@ Powered by **Three.js / React Three Fiber**, real-time WebSocket communication, 
 - **Real-Time Streaming**: Token-by-token text streaming over WebSockets (`/ws/chat`).
 - **Push-to-Talk (PTT) Voice Input**: Hold-to-record voice input with animated audio level bars.
 - **Speech-to-Text (STT)**: Fast voice transcription using Faster-Whisper / OpenAI Whisper.
-- **Knowledge Base (RAG)**: Semantic vector retrieval with FAISS and citation badges (`doc:DocumentName`).
+- **Knowledge Base (RAG)**: Built-in FAISS retrieval and integrated **Thesis RAG (`rag_lab`)** corporate search engine (Hybrid BM25 + E5-large + BGE-reranker) with RBAC roles (`public`, `staff`, `hr`, `management`), prompt-injection defense, source citations, and role-gated drag-and-drop document upload (`hr`/`management`).
+- **Local & Cloud LLMs**: Supports **OpenAI** (cloud) and local **Ollama** models (`gemma4:e2b` default, with live auto-detected model picker in Settings).
+- **3-Language Interface**: Instant UI switching between **Russian (RU)**, **English (EN)**, and **Kazakh (KZ)** with collapsible settings groups and lightweight text-first defaults (`showAvatar: false`, `audioEnabled: true`).
 - **Live Web Search**: Automatic web verification with interactive external link chips.
 
 ---
@@ -89,9 +91,9 @@ AVARA Platform Architecture
 │                    FastAPI AI Backend                       │
 │  - WebSocket Server (/ws/chat)                              │
 │  - Whisper STT (/stt)                                       │
-│  - LLM Orchestrator (OpenAI / Azure / Ollama)               │
-│  - TTS & Viseme Engine (Edge-TTS / Azure / ElevenLabs)      │
-│  - RAG Manager (FAISS Vector Store + Intent Router)         │
+│  - LLM Orchestrator (OpenAI / Ollama)                       │
+│  - TTS & Viseme Engine (Edge-TTS / ElevenLabs)              │
+│  - RAG Manager (FAISS + Thesis rag_lab HTTP Client)         │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -108,7 +110,7 @@ AVARA Platform Architecture
 - **Decoupled Concurrent TTS Pipeline**: Sentence-level TTS synthesis runs concurrently in an ordered `asyncio.Queue` without blocking LLM token streaming, while delivering audio chunks to the client in strict FIFO order.
 - **Fast First-Sentence TTS Chunking**: The server emits completed phrases while the LLM is streaming, keeps chunks at or below 180 characters where possible, and avoids splitting decimal numbers, abbreviations, or unbalanced brackets. The first phrase may be cut at a safe comma boundary once it reaches 25 characters.
 - **Zero Cold-Start Model Pre-Warming**: Whisper STT models and semantic routing tables pre-warm asynchronously in background threads on FastAPI startup, preventing initial voice input latency penalties.
-- **Resilient Edge-TTS Engine**: `edge-tts` (`>=7.4.2`) synthesizes bounded chunks with a configurable worker limit (`EDGE_TTS_WORKERS`, default `2`). Results are sent to the client in sequence order. Failed chunks retry with the same voice, then split at a safe boundary; `audio_skip` is sent only if recovery fails. TTS traces report queueing, WebSocket handshake, first audio, synthesis completion, retries, and delivery.
+- **Resilient Edge-TTS Engine & Defense Mode Safeguard**: `edge-tts` (`>=7.4.2`) synthesizes bounded chunks with a configurable worker limit (`EDGE_TTS_WORKERS`, default `2`). Results are sent to the client in sequence order. Failed chunks retry with the same voice, then split at a safe boundary; `audio_skip` is sent only if recovery fails. Text answers always render immediately, and a 5-second first-audio timeout displays a non-blocking notice if TTS is unavailable.
 
 ---
 
@@ -142,7 +144,9 @@ run_app.bat
 - Installs backend and frontend dependencies if absent
 - Generates local SSL certificates if needed
 - Launches the FastAPI backend (`http://localhost:8080`)
-- Starts the Vite frontend (`https://localhost:5173`)
+- Starts the Vite frontend (`http://127.0.0.1:5173`)
+
+> **Full stack with Thesis RAG (`rag_lab`) + local Ollama:** run `..\rag_lab\run_thesis_kiosk.bat`, which additionally starts Ollama (`gemma4:e2b`) and the `rag_lab` retrieval service on `http://127.0.0.1:8090`.
 
 ---
 
@@ -171,11 +175,10 @@ Click the **⚙️ Settings** icon in the widget top bar to customize:
 
 | Category | Available Options | Description |
 |----------|-------------------|-------------|
-| **General** | Widget Size (`Small`, `Medium`, `Large`), 3D Avatar Toggle | Adjusts scale, height, and enables/disables the 3D canvas |
-| **AI Model** | Model selection, Temperature slider | Configure LLM parameters and response creativity |
-| **Voice & Speech** | Voice Mode (`PTT` / `VAD`), TTS Engine (`Edge-TTS`, `Azure`, `ElevenLabs`), STT Model | Audio input/output pipeline settings |
-| **Avatar** | Lip-sync mode (`OVR`, `Azure`), Idle frequency, Emotion tags | Tweak animation responsiveness and facial expressions |
-| **Background** | Reception, Hospital, Blurred lights, Custom URL | Switch the 3D studio backdrop behind Nika |
+| **General** | UI Language (`RU` / `EN` / `KZ`), Widget Size (`Small`, `Medium`, `Large`), 3D Avatar Toggle (collapses 3D background, camera & emotion controls when off) | Interface language, layout scale, and lightweight text-only vs. 3D avatar mode |
+| **AI** | Provider (`OpenAI` / `Ollama`), Model selector (auto-fetches installed local Ollama models), API Key, Temperature, System Instruction, Web Search | Configure LLM provider, parameters, and response style |
+| **Knowledge Base** | RAG Provider (`Thesis rag_lab` / `Built-in FAISS`), Deployment Mode (`Local Ollama` / `Hybrid` / `Cloud`), Local Ollama Model, RBAC Role (`public` / `staff` / `hr` / `management`), Drag-and-Drop Document Upload (`hr`/`management`) | Corporate RAG search, access-level filtering, and live document ingestion |
+| **Voice** | Audio Output Toggle, TTS Engine (`Edge-TTS` / `ElevenLabs`), Voice Mode (`PTT` / `VAD`), STT Model | Speech synthesis and voice input pipeline settings |
 
 ---
 
@@ -190,8 +193,10 @@ AVARA-Widget/
 │   ├── app_logic.py          # AI conversational orchestration
 │   ├── intent_router.py      # Semantic query intent router
 │   ├── rag_manager.py        # FAISS document retrieval
+│   ├── thesis_rag_client.py  # HTTP client for rag_lab corporate RAG service
 │   ├── server.py             # FastAPI entry point & WebSocket handler
 │   ├── tts_engine.py         # Multi-provider TTS & viseme generator
+│   ├── tests/                # Backend unit & integration tests
 │   └── requirements.txt      # Python dependencies
 ├── extension/                # Extension Manifest & assets
 │   └── manifest.json         # Chrome MV3 definition
@@ -203,7 +208,7 @@ AVARA-Widget/
 │   ├── vad/                  # Silero VAD & ONNX WebAssembly bundles
 │   └── promo.png             # Official showcase promo image
 ├── src/                      # React Frontend Source
-│   ├── components/           # Avatar Canvas, Settings, Chat, Overlays
+│   ├── components/           # Avatar Canvas, Settings, Chat, Overlays, uiI18n.js
 │   ├── services/             # Audio, Lip-sync, WebSocket backend client
 │   ├── App.jsx               # Root widget application
 │   ├── contentScript.jsx     # Chrome Extension Shadow DOM injector
