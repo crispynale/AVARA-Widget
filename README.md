@@ -35,8 +35,8 @@ Powered by **Three.js / React Three Fiber**, real-time WebSocket communication, 
    - Includes a full offline clone of the official AVARA website (`public/host-page/index.html`) as the default background host.
 2. **Google Chrome Extension (Manifest V3)**:
    - Injects directly into **any webpage** via an isolated **Shadow DOM** (`dist-extension`).
-   - Absolute style isolation: host website styles never bleed into the widget, and the widget never breaks the host page layout.
-   - Synchronized state across tabs via `chrome.runtime` background service worker.
+   - Branded AVARA toolbar icon with live online/offline status bar, `Alt+A` toggle shortcut, and clean tab state sync via `chrome.runtime` background service worker.
+   - Background service worker proxies local backend, OpenAI Vector Stores, Thesis `rag_lab` uploads, and Ollama model discovery so all features work on HTTPS sites without Mixed Content or CSP errors.
 
 ### 🎭 High-Fidelity 3D Avatar (Nika)
 - **WebGL 2.0 Real-Time Rendering**: Photorealistic lighting (HDRI environment), skin shader, and responsive camera viewport.
@@ -107,7 +107,7 @@ AVARA Platform Architecture
 │  - WebSocket Server (/ws/chat)                              │
 │  - Whisper STT (/stt)                                       │
 │  - LLM Orchestrator (OpenAI / Ollama)                       │
-│  - TTS & Viseme Engine (Edge-TTS / ElevenLabs)              │
+│  - TTS & Viseme Engine (Edge-TTS / Piper ONNX / ElevenLabs) │
 │  - RAG Manager (FAISS + Thesis rag_lab HTTP Client)         │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -116,16 +116,16 @@ AVARA Platform Architecture
 - **Frontend**: React 18, Vite 6, Three.js, `@react-three/fiber`, `@react-three/drei`, Lucide Icons, Ant Design.
 - **Audio & Lip-Sync**: Web Audio API, `wawa-lipsync`, Silero VAD (ONNX Runtime Web).
 - **Extension**: Chrome Manifest V3, Webpack/Vite dual-target bundling, Shadow DOM injection.
-- **Backend**: FastAPI, Uvicorn, LangChain, FAISS CPU, Sentence-Transformers, Edge-TTS, Faster-Whisper.
+- **Backend**: FastAPI, Uvicorn, LangChain, FAISS CPU, Sentence-Transformers, Edge-TTS, Piper TTS (ONNX), Faster-Whisper.
 
 ### ⚡ Performance & Low-Latency Pipeline
 - **Allocation-Free 60+ FPS Render Loop**: 3D gaze tracking and morph target calculations use cached bone references and reusable vector scratchpads, eliminating Garbage Collection spikes and micro-stutters.
-- **Zero-Copy Direct Audio Decoding**: WebSocket audio payloads decode directly into `ArrayBuffer` and Web Audio `decodeAudioData`, skipping intermediate `Blob` allocations and fast-pathing `AudioContext` / `HeadAudioService` readiness checks.
-- **True Streaming Responses API & Fast Reasoning**: OpenAI Responses API (`gpt-*` models) streams text tokens (`response.output_text.delta`) live instead of buffering the full completion, and uses `reasoning={"effort": "low"}` on reasoning models (`gpt-5*`, `gpt-6*`, `o*`) to minimize time-to-first-token.
-- **Decoupled Concurrent TTS Pipeline**: Sentence-level TTS synthesis runs concurrently in an ordered `asyncio.Queue` without blocking LLM token streaming, while delivering audio chunks to the client in strict FIFO order.
-- **Fast First-Sentence TTS Chunking**: The server emits completed phrases while the LLM is streaming, keeps chunks at or below 180 characters where possible, and avoids splitting decimal numbers, abbreviations, or unbalanced brackets. The first phrase may be cut at a safe comma boundary once it reaches 25 characters.
-- **Zero Cold-Start Model Pre-Warming**: Whisper STT models and semantic routing tables pre-warm asynchronously in background threads on FastAPI startup, preventing initial voice input latency penalties.
-- **Resilient Edge-TTS Engine & Defense Mode Safeguard**: `edge-tts` (`>=7.4.2`) synthesizes bounded chunks with a configurable worker limit (`EDGE_TTS_WORKERS`, default `2`). Results are sent to the client in sequence order. Failed chunks retry with the same voice, then split at a safe boundary; `audio_skip` is sent only if recovery fails. Text answers always render immediately, and a 5-second first-audio timeout displays a non-blocking notice if TTS is unavailable.
+- **Zero-Copy Audio Decoding & Silence Trimming**: WebSocket audio payloads decode directly into `ArrayBuffer` and Web Audio `decodeAudioData`, with automatic leading/trailing MP3 silence trimming (`_trimSilence`) for natural transitions between sentences.
+- **True Streaming Responses API & Persistent HTTP/2 Client**: OpenAI Responses API (`gpt-6-luna`) streams text tokens (`response.output_text.delta`) live, reuses the `AsyncOpenAI` connection pool across queries, and omits unnecessary reasoning overhead on `gpt-6-luna` for fast time-to-first-token (~0.7–1.5 s).
+- **Local Offline Piper TTS (RU / EN / KZ Female Voices)**: `piper-tts` (`>=1.2.0`) runs lightweight ONNX models on CPU (~220–650 ms per sentence, 0% GPU/VRAM, 0 network calls), pre-warmed in the background on server startup with female voices for all three languages (`ru_RU-irina-medium`, `en_US-amy-medium`, `kk_KZ-issai-high` Raya `speaker_id=3`).
+- **Persistent Pre-Warmed Edge-TTS WebSocket**: `edge-tts` (`>=7.4.2`) pre-warms a persistent WebSocket while the LLM is thinking (`0 ms` handshake on reuse), defaults to a single stable multilingual female voice (`en-US-AvaMultilingualNeural`), and uses sequential synthesis (`EDGE_TTS_WORKERS=1`) with slow-node eviction, retry + split recovery, and a 5-second Defense Mode safeguard.
+- **Fast First-Sentence TTS Chunking**: The server emits completed phrases while the LLM is streaming (up to 160 characters), avoids splitting decimal numbers, abbreviations, or unbalanced brackets, and lets short complete first sentences start speaking immediately.
+- **Zero Cold-Start Model Pre-Warming**: Piper TTS voices, Whisper STT models, and semantic routing tables pre-warm asynchronously in background threads on FastAPI startup.
 
 ---
 
@@ -191,9 +191,9 @@ Click the **⚙️ Settings** icon in the widget top bar to customize:
 | Category | Available Options | Description |
 |----------|-------------------|-------------|
 | **General** | UI Language (`RU` / `EN` / `KZ`), Widget Size (`Small`, `Medium`, `Large`), 3D Avatar Toggle (collapses 3D background, camera & emotion controls when off) | Interface language, layout scale, and lightweight text-only vs. 3D avatar mode |
-| **AI** | Provider (`OpenAI` / `Ollama`), Model selector (auto-fetches installed local Ollama models), API Key, Temperature, System Instruction, Web Search | Configure LLM provider, parameters, and response style |
-| **Knowledge Base** | RAG Provider (`Thesis rag_lab` / `Built-in FAISS`), Deployment Mode (`Local Ollama` / `Hybrid` / `Cloud`), Local Ollama Model, RBAC Role (`public` / `staff` / `hr` / `management`), Drag-and-Drop Document Upload (`hr`/`management`) | Corporate RAG search, access-level filtering, and live document ingestion |
-| **Voice** | Audio Output Toggle, TTS Engine (`Edge-TTS` / `ElevenLabs`), Voice Mode (`PTT` / `VAD`), STT Model | Speech synthesis and voice input pipeline settings |
+| **AI** | Provider (`OpenAI GPT-6 Luna` / `Ollama`), Local Ollama model picker, API Key, Temperature, System Instruction | Configure LLM provider, parameters, and response style |
+| **Knowledge Base** | RAG Provider (`Thesis rag_lab` / `OpenAI Vector Stores` / `Built-in FAISS`), Deployment Mode (`Local Ollama` / `Hybrid` / `Cloud`), Local Ollama Model, RBAC Role (`public` / `staff` / `hr` / `management`), Drag-and-Drop Document Upload, Web Search | Corporate RAG search, Vector Stores management, access-level filtering, and live document ingestion |
+| **Voice** | Audio Output Toggle, TTS Engine (`Edge-TTS` / `Piper TTS` / `ElevenLabs`), Edge/Piper Voice override, Local Whisper STT | Cloud or offline CPU speech synthesis and voice input settings |
 
 ---
 
@@ -213,7 +213,8 @@ AVARA-Widget/
 │   ├── tts_engine.py         # Multi-provider TTS & viseme generator
 │   ├── tests/                # Backend unit & integration tests
 │   └── requirements.txt      # Python dependencies
-├── extension/                # Extension Manifest & assets
+├── extension/                # Extension Manifest & icons
+│   ├── icons/                # AVARA toolbar icons (online/offline status bar)
 │   └── manifest.json         # Chrome MV3 definition
 ├── public/                   # Static assets & 3D models
 │   ├── assets/               # 3D avatar (Nika.glb), logos, thumbnails

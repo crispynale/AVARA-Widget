@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "AVARA 3D AI Assistant",
-  "version": "1.0.0",
-  "description": "Интерактивный 3D AI-ассистент Nika поверх любых веб-страниц",
+  "name": "AVARA AI Assistant",
+  "version": "1.1.0",
+  "description": "Интерактивный AI-ассистент AVARA поверх любых веб-страниц",
   "permissions": [
     "activeTab",
     "storage",
@@ -13,10 +13,35 @@
     "http://localhost:8080/*",
     "ws://localhost:8080/*",
     "http://127.0.0.1:8080/*",
-    "ws://127.0.0.1:8080/*"
+    "ws://127.0.0.1:8080/*",
+    "http://localhost:8090/*",
+    "http://127.0.0.1:8090/*",
+    "http://localhost:11434/*",
+    "http://127.0.0.1:11434/*"
   ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
   "action": {
-    "default_title": "Открыть / свернуть ассистента AVARA"
+    "default_title": "AVARA — Открыть / свернуть (Alt+A)",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "commands": {
+    "toggle-widget": {
+      "suggested_key": {
+        "default": "Alt+A",
+        "mac": "Alt+A"
+      },
+      "description": "Открыть / свернуть ассистента AVARA"
+    }
   },
   "background": {
     "service_worker": "background.js"

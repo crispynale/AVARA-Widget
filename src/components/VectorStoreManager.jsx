@@ -4,6 +4,49 @@ import {
   CheckCircle2, Clock, AlertCircle, Database, Check, Loader2 
 } from 'lucide-react';
 import { message } from 'antd';
+import { isExtensionEnvironment } from '../utils/assets';
+
+async function apiRequest(path, { method = 'GET', body, files } = {}) {
+  if (isExtensionEnvironment && chrome?.runtime?.sendMessage) {
+    let encodedFiles;
+    if (files && files.length > 0) {
+      encodedFiles = await Promise.all(
+        Array.from(files).map(async (file) => {
+          const buf = await file.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          let bin = '';
+          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+          return {
+            field: 'files',
+            name: file.name,
+            mime: file.type || 'application/octet-stream',
+            base64: btoa(bin),
+          };
+        }),
+      );
+    }
+    const res = await new Promise((resolve) => {
+      chrome.runtime.sendMessage(
+        { type: 'AVARA_BACKEND_API', path, method, body, files: encodedFiles },
+        (r) => resolve(chrome.runtime.lastError ? { success: false, error: chrome.runtime.lastError.message } : r),
+      );
+    });
+    if (!res?.success) throw new Error(res?.error || 'Backend unreachable');
+    return res.data || {};
+  }
+
+  const opts = { method };
+  if (files && files.length > 0) {
+    const formData = new FormData();
+    for (let i = 0; i < files.length; i++) formData.append('files', files[i]);
+    opts.body = formData;
+  } else if (body !== undefined && method !== 'GET' && method !== 'HEAD') {
+    opts.headers = { 'Content-Type': 'application/json' };
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  return res.json();
+}
 
 function formatBytes(bytes, decimals = 1) {
   if (!bytes || bytes === 0) return '0 B';
@@ -28,8 +71,7 @@ export default function VectorStoreManager({ activeStoreId, onActiveStoreChange,
   const loadStores = async () => {
     setLoadingStores(true);
     try {
-      const res = await fetch('/api/vector-stores');
-      const data = await res.json();
+      const data = await apiRequest('/api/vector-stores');
       if (data.stores) {
         setStores(data.stores);
         if (data.active_id && !selectedStoreId) {
@@ -53,8 +95,7 @@ export default function VectorStoreManager({ activeStoreId, onActiveStoreChange,
     }
     setLoadingFiles(true);
     try {
-      const res = await fetch(`/api/vector-stores/${storeId}/files`);
-      const data = await res.json();
+      const data = await apiRequest(`/api/vector-stores/${storeId}/files`);
       setFiles(data.files || []);
     } catch (err) {
       console.error('Failed to load store files:', err);
@@ -90,12 +131,7 @@ export default function VectorStoreManager({ activeStoreId, onActiveStoreChange,
     }
     setIsCreating(true);
     try {
-      const res = await fetch('/api/vector-stores', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name })
-      });
-      const data = await res.json();
+      const data = await apiRequest('/api/vector-stores', { method: 'POST', body: { name } });
       if (data.status === 'ok') {
         message.success(`Хранилище "${name}" создано`);
         setNewStoreName('');
@@ -121,8 +157,7 @@ export default function VectorStoreManager({ activeStoreId, onActiveStoreChange,
       return;
     }
     try {
-      const res = await fetch(`/api/vector-stores/${storeId}`, { method: 'DELETE' });
-      const data = await res.json();
+      const data = await apiRequest(`/api/vector-stores/${storeId}`, { method: 'DELETE' });
       if (data.status === 'ok') {
         message.success('Хранилище удалено');
         const remaining = stores.filter(s => s.id !== storeId);
@@ -142,12 +177,10 @@ export default function VectorStoreManager({ activeStoreId, onActiveStoreChange,
 
   const handleSetActive = async (storeId) => {
     try {
-      const res = await fetch('/api/vector-stores/set-active', {
+      const data = await apiRequest('/api/vector-stores/set-active', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ vector_store_id: storeId })
+        body: { vector_store_id: storeId },
       });
-      const data = await res.json();
       if (data.status === 'ok') {
         message.success('Активное хранилище успешно переключено');
         if (onActiveStoreChange) {
@@ -164,17 +197,11 @@ export default function VectorStoreManager({ activeStoreId, onActiveStoreChange,
     if (!selectedFiles || selectedFiles.length === 0 || !selectedStoreId) return;
 
     setUploading(true);
-    const formData = new FormData();
-    for (let i = 0; i < selectedFiles.length; i++) {
-      formData.append('files', selectedFiles[i]);
-    }
-
     try {
-      const res = await fetch(`/api/vector-stores/${selectedStoreId}/files`, {
+      const data = await apiRequest(`/api/vector-stores/${selectedStoreId}/files`, {
         method: 'POST',
-        body: formData
+        files: selectedFiles,
       });
-      const data = await res.json();
       if (data.status === 'ok') {
         message.success(`Загружено файлов: ${data.uploaded_count} из ${data.total}`);
         loadFiles(selectedStoreId);
@@ -195,10 +222,9 @@ export default function VectorStoreManager({ activeStoreId, onActiveStoreChange,
   const handleDeleteFile = async (fileId, filename) => {
     if (!window.confirm(`Удалить файл "${filename}" из хранилища?`)) return;
     try {
-      const res = await fetch(`/api/vector-stores/${selectedStoreId}/files/${fileId}`, {
-        method: 'DELETE'
+      const data = await apiRequest(`/api/vector-stores/${selectedStoreId}/files/${fileId}`, {
+        method: 'DELETE',
       });
-      const data = await res.json();
       if (data.status === 'ok') {
         message.success(`Файл "${filename}" удален`);
         setFiles(prev => prev.filter(f => f.id !== fileId));

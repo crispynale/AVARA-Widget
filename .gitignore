@@ -47,6 +47,7 @@ build/
 
 # Local data & caches
 backend/data/.faiss_index*
+backend/models/
 
 # OS files
 .DS_Store

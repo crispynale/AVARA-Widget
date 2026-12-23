@@ -52,9 +52,18 @@ def detect_text_language(text: str) -> str:
 class AppLogic:
     def __init__(self, ollama_url="http://localhost:11434"):
         self.ollama = OllamaAsyncClient(host=ollama_url)
-        # Initialize OpenAI if API key is present
+        # Initialize OpenAI if API key is present in env or config.json
         self.openai_client = None
-        self._openai_api_key = os.getenv("OPENAI_API_KEY", "")
+        self._openai_api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        if not self._openai_api_key:
+            try:
+                config_path = os.path.join(os.path.dirname(__file__), "config.json")
+                if os.path.exists(config_path):
+                    with open(config_path, "r", encoding="utf-8") as f:
+                        cfg = json.load(f)
+                    self._openai_api_key = str(cfg.get("openaiKey") or "").strip()
+            except Exception as e:
+                logger.warning(f"[AppLogic] Could not read openaiKey from config: {e}")
         if self._openai_api_key:
             self.openai_client = AsyncOpenAI(api_key=self._openai_api_key)
 
@@ -74,7 +83,6 @@ class AppLogic:
         # Fallback: читать из config.json если env не задан
         if not self.openai_vector_store_id:
             try:
-                import json
                 config_path = os.path.join(os.path.dirname(__file__), "config.json")
                 if os.path.exists(config_path):
                     with open(config_path, "r", encoding="utf-8") as f:
@@ -88,6 +96,9 @@ class AppLogic:
 
     def set_openai_key(self, key: str):
         """Dynamically set the OpenAI API key (e.g. from the web UI)."""
+        key = (key or "").strip()
+        if key and key == self._openai_api_key and self.openai_client is not None:
+            return
         self._openai_api_key = key
         if key:
             self.openai_client = AsyncOpenAI(api_key=key)
@@ -294,7 +305,9 @@ class AppLogic:
         turn = 0
         current_input = input_items
         full_collected = []
-        is_reasoning_model = model.lower().startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
+        # Only pass reasoning={"effort": "low"} for explicit o1/o3/o4/gpt-5 reasoning models.
+        # For gpt-6-luna, omitting reasoning cuts TTFT in half (~690ms vs ~1170ms+).
+        is_reasoning_model = model.lower().startswith(("gpt-5", "o1", "o3", "o4"))
 
         while True:
             create_kwargs = dict(

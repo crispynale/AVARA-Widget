@@ -42,7 +42,9 @@ const CustomSelect = ({ value, onChange, options, disabled = false }) => {
   useEffect(() => {
     if (!open) return;
     const onDocClick = (e) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      const inside = wrapRef.current && (path.includes(wrapRef.current) || wrapRef.current.contains(e.target));
+      if (!inside) setOpen(false);
     };
     const onKey = (e) => {
       if (e.key === 'Escape') setOpen(false);
@@ -243,14 +245,35 @@ const ThesisDocUploader = ({ ragUrl, uploaderRole, tKnow, tAct }) => {
       let bin = '';
       for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
       const base = String(ragUrl || 'http://127.0.0.1:8090').replace(/\/+$/, '');
-      const resp = await fetch(`${base}/admin/upload`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename: file.name, content_b64: btoa(bin), uploader_role: uploaderRole, doc_role: docRole }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        setStatus({ text: `(${resp.status}) ${data.detail || 'Error'}`, kind: 'err' });
+      const uploadPayload = { filename: file.name, content_b64: btoa(bin), uploader_role: uploaderRole, doc_role: docRole };
+      let ok = false;
+      let statusCode = 0;
+      let data = {};
+      if (isExtensionEnvironment && chrome?.runtime?.sendMessage) {
+        const res = await new Promise((resolve) => {
+          chrome.runtime.sendMessage(
+            { type: 'AVARA_THESIS_UPLOAD', baseUrl: base, payload: uploadPayload },
+            (r) => resolve(chrome.runtime.lastError ? { success: false, error: chrome.runtime.lastError.message } : r),
+          );
+        });
+        if (!res?.success && !res?.data) {
+          throw new Error(res?.error || 'Upload bridge error');
+        }
+        ok = Boolean(res.ok);
+        statusCode = res.status || (ok ? 200 : 500);
+        data = res.data || {};
+      } else {
+        const resp = await fetch(`${base}/admin/upload`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(uploadPayload),
+        });
+        ok = resp.ok;
+        statusCode = resp.status;
+        data = await resp.json();
+      }
+      if (!ok) {
+        setStatus({ text: `(${statusCode}) ${data.detail || 'Error'}`, kind: 'err' });
       } else {
         setStatus({ text: `${tKnow.uploadDone}: ${data.doc_id} · ${data.chunks_added} ${tKnow.uploadChunks} (${data.doc_role})`, kind: 'ok' });
         setFile(null);
@@ -349,23 +372,34 @@ export default function Settings({ settings, onSave, onCancel }) {
   const [ollamaOptions, setOllamaOptions] = useState(FALLBACK_OLLAMA_MODELS);
   useEffect(() => setDraft(settings), [settings]);
 
-  // Fetch actually installed local Ollama models (falls back cleanly if Ollama is offline)
+  // Fetch actually installed local Ollama models (via background bridge in extension mode to avoid HTTPS Mixed Content)
   useEffect(() => {
     let active = true;
-    fetch('http://127.0.0.1:11434/api/tags')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (!active || !d || !Array.isArray(d.models) || !d.models.length) return;
-        const fetched = d.models
-          .map((m) => String(m.name || '').trim())
-          .filter(Boolean)
-          .map((name) => ({
-            value: name,
-            label: name.startsWith('gemma4:e2b') ? `${name} (recommended)` : name,
-          }));
-        if (fetched.length) setOllamaOptions(fetched);
-      })
-      .catch(() => {});
+    const applyModels = (d) => {
+      if (!active || !d || !Array.isArray(d.models) || !d.models.length) return;
+      const fetched = d.models
+        .map((m) => String(m.name || '').trim())
+        .filter(Boolean)
+        .map((name) => ({
+          value: name,
+          label: name.startsWith('gemma4:e2b') ? `${name} (recommended)` : name,
+        }));
+      if (fetched.length) setOllamaOptions(fetched);
+    };
+    if (isExtensionEnvironment && chrome?.runtime?.sendMessage) {
+      try {
+        chrome.runtime.sendMessage({ type: 'AVARA_OLLAMA_TAGS' }, (res) => {
+          if (!chrome.runtime.lastError && res?.success && res.data) {
+            applyModels(res.data);
+          }
+        });
+      } catch {}
+    } else {
+      fetch('http://127.0.0.1:11434/api/tags')
+        .then((r) => (r.ok ? r.json() : null))
+        .then(applyModels)
+        .catch(() => {});
+    }
     return () => { active = false; };
   }, []);
 
@@ -386,7 +420,7 @@ export default function Settings({ settings, onSave, onCancel }) {
   ];
   const submit = (event) => { event.preventDefault(); onSave(draft); };
 
-  const aiModelValue = draft.model === 'azure-openai' ? 'gpt-6-luna' : (draft.model || 'gpt-4o-mini');
+  const aiModelValue = (draft.model === 'ollama') ? 'ollama' : 'gpt-6-luna';
   const ensureModelInList = (val) => {
     if (!val || ollamaOptions.some((o) => o.value === val)) return ollamaOptions;
     return [{ value: val, label: val }, ...ollamaOptions];
@@ -461,8 +495,6 @@ export default function Settings({ settings, onSave, onCancel }) {
                 value={aiModelValue}
                 onChange={(v) => update('model', v)}
                 options={[
-                  { value: 'gpt-4o-mini', label: 'OpenAI GPT-4o mini' },
-                  { value: 'gpt-4o', label: 'OpenAI GPT-4o' },
                   { value: 'gpt-6-luna', label: 'OpenAI GPT-6 Luna' },
                   { value: 'ollama', label: 'Ollama (Local)' },
                 ]}
@@ -545,8 +577,12 @@ export default function Settings({ settings, onSave, onCancel }) {
             </Collapsible>
 
             <Collapsible open={draft.ragProvider === 'openai'}>
-              <Field label={t.ai.openaiKey}><Secret value={draft.openaiKey} onChange={input('openaiKey')} placeholder="sk-…" tAi={t.ai} /></Field>
-              <VectorStoreManager activeStoreId={draft.openaiVectorStoreId} onActiveStoreChange={(vsId) => update('openaiVectorStoreId', vsId)} openaiKey={draft.openaiKey} />
+              {draft.ragProvider === 'openai' && (
+                <>
+                  <Field label={t.ai.openaiKey}><Secret value={draft.openaiKey} onChange={input('openaiKey')} placeholder="sk-…" tAi={t.ai} /></Field>
+                  <VectorStoreManager activeStoreId={draft.openaiVectorStoreId} onActiveStoreChange={(vsId) => update('openaiVectorStoreId', vsId)} openaiKey={draft.openaiKey} />
+                </>
+              )}
             </Collapsible>
 
             <Toggle checked={draft.enableWebSearch === true} onChange={(value) => update('enableWebSearch', value)} label={t.knowledge.webSearch} hint={t.knowledge.webSearchHint} />
@@ -569,6 +605,7 @@ export default function Settings({ settings, onSave, onCancel }) {
                 onChange={(v) => update('ttsMode', v)}
                 options={[
                   { value: 'edge-tts', label: 'Edge TTS' },
+                  { value: 'piper', label: t.voice.ttsPiper },
                   { value: 'elevenlabs', label: 'ElevenLabs' },
                 ]}
               />
@@ -577,8 +614,13 @@ export default function Settings({ settings, onSave, onCancel }) {
               <Field label={t.voice.elKey}><Secret value={draft.elevenlabsKey} onChange={input('elevenlabsKey')} placeholder="ElevenLabs API key" tAi={t.ai} /></Field>
               <Field label={t.voice.elVoice}><input value={draft.elevenlabsVoiceId || ''} onChange={input('elevenlabsVoiceId')} placeholder="Voice ID" /></Field>
             </Collapsible>
-            <Collapsible open={!draft.ttsMode || draft.ttsMode !== 'elevenlabs'}>
-              <Field label={t.voice.edgeVoice}><input value={draft.edgeVoice || ''} onChange={input('edgeVoice')} placeholder="ru-RU-SvetlanaNeural" /></Field>
+            <Collapsible open={draft.ttsMode === 'piper'}>
+              <Field label={t.voice.piperVoice} hint={t.voice.piperVoiceHint}>
+                <input value={draft.piperVoice || ''} onChange={input('piperVoice')} placeholder="ru_RU-irina-medium" />
+              </Field>
+            </Collapsible>
+            <Collapsible open={!draft.ttsMode || draft.ttsMode === 'edge-tts' || draft.ttsMode === 'azure'}>
+              <Field label={t.voice.edgeVoice}><input value={draft.edgeVoice || ''} onChange={input('edgeVoice')} placeholder="en-US-AvaMultilingualNeural" /></Field>
             </Collapsible>
             <Collapsible open={showAvatarOn}>
               <Field label={t.voice.lipsync}>

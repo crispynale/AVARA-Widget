@@ -7,6 +7,12 @@ import appStyles from './index.css?inline';
 const ROOT_ID = 'avara-ai-assistant-root';
 
 function initAssistant() {
+  if (typeof window.__avaraCleanup === 'function') {
+    try {
+      window.__avaraCleanup();
+    } catch {}
+    window.__avaraCleanup = null;
+  }
   const existing = document.getElementById(ROOT_ID);
   if (existing) {
     try {
@@ -164,6 +170,7 @@ function initAssistant() {
   try {
     if (chrome.runtime?.id) {
       chrome.runtime.sendMessage({ type: 'AVARA_GET_ZOOM' }, (res) => {
+        if (chrome.runtime.lastError) return;
         if (res && typeof res.zoom === 'number' && res.zoom > 0) {
           chromeZoom = res.zoom;
           // Recalibrate: baseDpr is DPR at zoom=1 reference
@@ -182,10 +189,13 @@ function initAssistant() {
   window.visualViewport?.addEventListener('resize', applyZoomCompensation, { passive: true });
 
   // DPR change watcher — fires immediately when DPR changes (page zoom change)
+  let disposed = false;
   function watchDPR() {
+    if (disposed) return;
     const dpr = window.devicePixelRatio || 1;
     const mq = window.matchMedia(`(resolution: ${dpr}dppx)`);
     mq.addEventListener('change', () => {
+      if (disposed) return;
       applyZoomCompensation();
       watchDPR(); // re-arm for next change
     }, { once: true });
@@ -193,22 +203,38 @@ function initAssistant() {
   watchDPR();
 
   // 7. Listen for messages from background (toggle, zoom change)
+  const onRuntimeMessage = (msg) => {
+    if (msg.type === 'AVARA_TOGGLE_WIDGET') {
+      const launcher = shadowRoot.querySelector('.widget-launcher');
+      const collapseBtn = shadowRoot.querySelector('[data-avara-collapse="true"]') || shadowRoot.querySelector('.widget-topbar button[title="Свернуть"]');
+      if (launcher) launcher.click();
+      else if (collapseBtn) collapseBtn.click();
+    } else if (msg.type === 'AVARA_ZOOM_CHANGED' && msg.zoom) {
+      chromeZoom = Number(msg.zoom) || 1;
+      baseDpr = (window.devicePixelRatio || 1) / chromeZoom;
+      applyZoomCompensation();
+    }
+  };
   try {
-    chrome.runtime.onMessage.addListener((msg) => {
-      if (msg.type === 'AVARA_TOGGLE_WIDGET') {
-        const launcher = shadowRoot.querySelector('.widget-launcher');
-        const collapseBtn = shadowRoot.querySelector('.widget-topbar button[title="Свернуть"]');
-        if (launcher) launcher.click();
-        else if (collapseBtn) collapseBtn.click();
-      } else if (msg.type === 'AVARA_ZOOM_CHANGED' && msg.zoom) {
-        chromeZoom = Number(msg.zoom) || 1;
-        baseDpr = (window.devicePixelRatio || 1) / chromeZoom;
-        applyZoomCompensation();
-      }
-    });
+    chrome.runtime.onMessage.addListener(onRuntimeMessage);
   } catch {
     // Ignored if context already invalidated
   }
+
+  window.__avaraCleanup = () => {
+    disposed = true;
+    window.removeEventListener('resize', applyZoomCompensation);
+    window.visualViewport?.removeEventListener('resize', applyZoomCompensation);
+    try {
+      chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+    } catch {}
+    try {
+      root.unmount();
+    } catch {}
+    try {
+      host.remove();
+    } catch {}
+  };
 
   console.log('[AVARA] 3D Assistant successfully mounted into page.');
 }

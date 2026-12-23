@@ -10,36 +10,8 @@ const BACKEND_HTTP_URLS = [
   'http://localhost:8080',
 ];
 
+// On-demand asset base64 cache (populated lazily only when strict page CSP blocks chrome-extension:// fetch)
 const assetBase64Cache = new Map();
-
-function precacheAsset(path) {
-  const cleanPath = path.startsWith('/') ? path.slice(1) : path;
-  const url = chrome.runtime.getURL(cleanPath);
-  fetch(url)
-    .then((r) => r.blob())
-    .then((blob) => {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const res = reader.result;
-        const base64 = typeof res === 'string' ? res.split(',')[1] : '';
-        assetBase64Cache.set(cleanPath, {
-          success: true,
-          base64,
-          mime: cleanPath.endsWith('.glb') ? 'model/gltf-binary' :
-                cleanPath.endsWith('.hdr') ? 'image/vnd.radiance' :
-                cleanPath.endsWith('.js') ? 'application/javascript' :
-                'application/octet-stream',
-        });
-        console.log(`[AVARA Background] Pre-cached asset in memory: ${cleanPath}`);
-      };
-      reader.readAsDataURL(blob);
-    })
-    .catch(() => {});
-}
-
-precacheAsset('assets/Nika.glb');
-precacheAsset('hdri/potsdamer_platz_1k.hdr');
-
 
 let candidateIndex = 0;
 let backendWs = null;
@@ -49,6 +21,29 @@ let activeAudioPortId = null;
 let activeHttpUrl = BACKEND_HTTP_URLS[0];
 let lastBackendPingAt = 0;
 let lastBackendPongAt = 0;
+let pendingQueryPayload = null;
+
+function updateActionBadge(ready) {
+  if (!chrome.action) return;
+  const suffix = ready ? 'on' : 'off';
+  try {
+    chrome.action.setBadgeText({ text: '' }).catch(() => {});
+    chrome.action.setIcon({
+      path: {
+        16: `icons/icon16_${suffix}.png`,
+        32: `icons/icon32_${suffix}.png`,
+        48: `icons/icon48_${suffix}.png`,
+      },
+    }).catch(() => {});
+    chrome.action.setTitle({
+      title: ready
+        ? 'AVARA — Онлайн (Alt+A)'
+        : 'AVARA — Офлайн (запустите бэкенд)',
+    }).catch(() => {});
+  } catch {}
+}
+
+updateActionBadge(false);
 
 const conversationState = {
   messages: [],
@@ -95,7 +90,17 @@ function connectBackendWs() {
       console.log(`[AVARA Background] Connected to Python backend on ${currentWsUrl}`);
       isWsReady = true;
       activeHttpUrl = BACKEND_HTTP_URLS[candidateIndex];
+      updateActionBadge(true);
       broadcastToPorts({ type: 'WS_READY', isReady: true });
+      if (pendingQueryPayload) {
+        const queued = pendingQueryPayload;
+        pendingQueryPayload = null;
+        try {
+          backendWs.send(JSON.stringify(queued));
+        } catch (err) {
+          console.warn('[AVARA Background] Failed to flush queued query:', err);
+        }
+      }
     };
 
     backendWs.onmessage = async (event) => {
@@ -141,15 +146,20 @@ function connectBackendWs() {
           conversationState.emotion = data.name;
           broadcastToPorts({ type: 'WS_EVENT', data });
         } else if (data.type === 'audio_chunk' || data.type === 'audio_with_visemes') {
-          let targetPort = activeAudioPortId ? connectedPorts.get(activeAudioPortId) : null;
+          let targetPortId = activeAudioPortId && connectedPorts.has(activeAudioPortId) ? activeAudioPortId : null;
+          let targetPort = targetPortId ? connectedPorts.get(targetPortId) : null;
           if (!targetPort) {
-            targetPort = connectedPorts.values().next().value;
+            const firstEntry = connectedPorts.entries().next().value;
+            if (firstEntry) {
+              [targetPortId, targetPort] = firstEntry;
+            }
           }
           if (targetPort) {
             try {
               targetPort.postMessage({ type: 'WS_EVENT', data });
             } catch {
-              connectedPorts.delete(activeAudioPortId);
+              if (targetPortId !== null) connectedPorts.delete(targetPortId);
+              if (activeAudioPortId === targetPortId) activeAudioPortId = null;
             }
           }
         } else if (data.type === 'history_cleared') {
@@ -168,6 +178,7 @@ function connectBackendWs() {
     backendWs.onclose = (event) => {
       console.warn(`[AVARA Background] Backend WebSocket closed code=${event.code} reason=${event.reason || '(none)'}`);
       isWsReady = false;
+      updateActionBadge(false);
       broadcastToPorts({ type: 'WS_READY', isReady: false });
       candidateIndex = (candidateIndex + 1) % BACKEND_WS_URLS.length;
       if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -279,17 +290,19 @@ chrome.runtime.onConnect.addListener((port) => {
         queryId,
       });
 
+      const wsPayload = {
+        type: 'query',
+        text: msg.text,
+        settings: msg.settings,
+        isProactive: msg.isProactive || false,
+        is_proactive: msg.isProactive || false,
+        image_b64: msg.imageB64 || null,
+      };
       if (backendWs && backendWs.readyState === WebSocket.OPEN) {
-        backendWs.send(JSON.stringify({
-          type: 'query',
-          text: msg.text,
-          settings: msg.settings,
-          isProactive: msg.isProactive || false,
-          is_proactive: msg.isProactive || false,
-          image_b64: msg.imageB64 || null,
-        }));
+        backendWs.send(JSON.stringify(wsPayload));
       } else {
-        console.warn('[AVARA Background] WS not open, attempting connect...');
+        console.warn('[AVARA Background] WS not open, queuing query and reconnecting...');
+        pendingQueryPayload = wsPayload;
         connectBackendWs();
       }
     } else if (msg.action === 'INTERRUPT') {
@@ -320,12 +333,24 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
-// Listen for action click to toggle widget on active tab
+// Listen for action click & keyboard shortcut (Alt+A) to toggle widget on active tab
 chrome.action.onClicked.addListener((tab) => {
   if (tab.id) {
     chrome.tabs.sendMessage(tab.id, { type: 'AVARA_TOGGLE_WIDGET' }).catch(() => {});
   }
 });
+
+if (chrome.commands?.onCommand) {
+  chrome.commands.onCommand.addListener(async (command) => {
+    if (command !== 'toggle-widget') return;
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id) {
+        chrome.tabs.sendMessage(tab.id, { type: 'AVARA_TOGGLE_WIDGET' }).catch(() => {});
+      }
+    } catch {}
+  });
+}
 
 // Single message requests (Assets Base64, STT, Settings, Templates, Screen Capture)
 if (chrome.tabs?.onZoomChange) {
@@ -432,6 +457,57 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     })
       .then((r) => r.json())
       .then((data) => sendResponse({ success: true, data }))
+      .catch((err) => sendResponse({ success: false, error: err.message }));
+    return true;
+  }
+
+  if (request.type === 'AVARA_OLLAMA_TAGS') {
+    fetch('http://127.0.0.1:11434/api/tags')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => sendResponse({ success: Boolean(data), data }))
+      .catch((err) => sendResponse({ success: false, error: err.message }));
+    return true;
+  }
+
+  if (request.type === 'AVARA_THESIS_UPLOAD') {
+    const base = String(request.baseUrl || 'http://127.0.0.1:8090').replace(/\/+$/, '');
+    fetch(`${base}/admin/upload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request.payload || {}),
+    })
+      .then(async (r) => {
+        const data = await r.json().catch(() => ({}));
+        sendResponse({ success: true, ok: r.ok, status: r.status, data });
+      })
+      .catch((err) => sendResponse({ success: false, error: err.message }));
+    return true;
+  }
+
+  if (request.type === 'AVARA_BACKEND_API') {
+    const path = String(request.path || '');
+    const method = String(request.method || 'GET').toUpperCase();
+    const url = `${activeHttpUrl}${path.startsWith('/') ? path : '/' + path}`;
+    const opts = { method };
+    if (Array.isArray(request.files) && request.files.length > 0) {
+      const formData = new FormData();
+      for (const f of request.files) {
+        const binary = atob(f.base64 || '');
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const blob = new Blob([bytes], { type: f.mime || 'application/octet-stream' });
+        formData.append(f.field || 'files', blob, f.name || 'file');
+      }
+      opts.body = formData;
+    } else if (request.body !== undefined && method !== 'GET' && method !== 'HEAD') {
+      opts.headers = { 'Content-Type': 'application/json' };
+      opts.body = JSON.stringify(request.body);
+    }
+    fetch(url, opts)
+      .then(async (r) => {
+        const data = await r.json().catch(() => ({}));
+        sendResponse({ success: true, ok: r.ok, status: r.status, data });
+      })
       .catch((err) => sendResponse({ success: false, error: err.message }));
     return true;
   }

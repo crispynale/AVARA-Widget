@@ -71,7 +71,7 @@ def strip_markdown_links_for_tts(text: str) -> str:
     return text
 
 
-TTS_MAX_CHARS = 180
+TTS_MAX_CHARS = 160
 TTS_MIN_FRAGMENT_CHARS = 18
 EDGE_TTS_TROUBLESHOOTING_URL = "https://github.com/rany2/edge-tts/blob/master/TROUBLESHOOTING.md"
 
@@ -235,12 +235,13 @@ def _read_nonnegative_env_int(name: str, default: int, *, minimum: int = 0) -> i
         return default
 
 
-EDGE_TTS_WORKERS = _read_nonnegative_env_int("EDGE_TTS_WORKERS", 2, minimum=1)
+EDGE_TTS_WORKERS = _read_nonnegative_env_int("EDGE_TTS_WORKERS", 1, minimum=1)
 EDGE_TTS_CONNECTION_LIMIT = asyncio.Semaphore(EDGE_TTS_WORKERS)
 EDGE_TTS_STAGGER_MS = _read_nonnegative_env_int("EDGE_TTS_STAGGER_MS", 0)
 EDGE_TTS_DEFAULT_VOICE = os.getenv("EDGE_TTS_DEFAULT_VOICE", "en-US-AvaMultilingualNeural").strip() or "en-US-AvaMultilingualNeural"
 EDGE_TTS_FALLBACK_VOICE = os.getenv("EDGE_TTS_FALLBACK_VOICE", "primary").strip()
-EDGE_TTS_HEDGE_DELAY_S = float(os.getenv("EDGE_TTS_HEDGE_DELAY_S", "2.8"))
+EDGE_TTS_HEDGE_DELAY_S = float(os.getenv("EDGE_TTS_HEDGE_DELAY_S", "0.0"))
+EDGE_TTS_FAST_FIRST_AUDIO_S = float(os.getenv("EDGE_TTS_FAST_FIRST_AUDIO_S", "4.5"))
 THESIS_DEFENSE_TTS_TIMEOUT_S = float(os.getenv("THESIS_DEFENSE_TTS_TIMEOUT_S", "5.0"))
 THESIS_DEFENSE_TTS_NOTICE = "озвучка недоступна"
 _EDGE_ACTIVE_SYNTHESES = 0
@@ -250,13 +251,13 @@ def build_edge_recovery_plan(text_to_speak: str, selected_voice: str, defense_mo
     """Build ordered Edge-TTS recovery stages strictly keeping one voice for the response."""
     plan = [("primary", text_to_speak, selected_voice, 0.0)]
     if defense_mode:
-        plan.append(("fallback_voice", text_to_speak, selected_voice, 0.2))
+        plan.append(("fallback_voice", text_to_speak, selected_voice, 0.6))
     else:
-        plan.append(("fallback_voice", text_to_speak, selected_voice, 0.25))
-        plan.append(("fallback_voice", text_to_speak, selected_voice, 0.5))
+        plan.append(("fallback_voice", text_to_speak, selected_voice, 0.8))
+        plan.append(("fallback_voice", text_to_speak, selected_voice, 1.6))
     split_parts = _split_edge_recovery_text(text_to_speak)
     if split_parts:
-        plan.append(("split", split_parts, selected_voice, 0.0))
+        plan.append(("split", split_parts, selected_voice, 0.4))
     return plan
 
 
@@ -527,8 +528,14 @@ async def on_startup_prewarm():
             warm_voice, (time.perf_counter() - warm_started) * 1000, type(error).__name__, error,
         )
 
-    # Keep the existing Whisper STT and intent-router warmup in the background.
+    # Keep the existing Whisper STT, Piper TTS, and intent-router warmup in the background.
     def _warmup():
+        try:
+            logger.info("[Prewarm] Warming up local Piper TTS voices (RU/EN/KZ)...")
+            tts_engine.prewarm_piper_voices_sync()
+        except Exception as e:
+            logger.warning(f"[Prewarm] Piper TTS warmup skipped: {e}")
+
         try:
             logger.info("[Prewarm] Warming up default Whisper STT model...")
             get_whisper_model("base")
@@ -1221,12 +1228,18 @@ async def websocket_endpoint(websocket: WebSocket):
             tts_mode = settings.get("ttsMode", "edge-tts")
             if tts_mode == "azure":
                 tts_mode = "edge-tts"
-            selected_voice = settings.get("edgeVoice") or EDGE_TTS_DEFAULT_VOICE
+            if tts_mode == "piper":
+                selected_voice = settings.get("piperVoice") or None
+            else:
+                selected_voice = settings.get("edgeVoice") or EDGE_TTS_DEFAULT_VOICE
             
             EMOTIONS = ["Happy", "Sad", "Surprised", "Angry", "Scared", "Blush", "Laugh", "Disgusted", "Thinking"]
             EMO_PATTERN = rf"\*({'|'.join(EMOTIONS)})\*"
             
             await websocket.send_json({"type": "status", "status": "thinking"})
+            if tts_mode == "edge-tts":
+                # Pre-open Edge TTS WebSocket in parallel while LLM is thinking (~750ms saved!)
+                asyncio.create_task(tts_engine.prewarm_edge_ws())
             start_llm = time.perf_counter()
             first_token_sent = False
 
@@ -1253,8 +1266,8 @@ async def websocket_endpoint(websocket: WebSocket):
                     elevenlabs_voice_id=settings.get("elevenlabsVoiceId"),
                     azure_speech_key=settings.get("azureSpeechKey"),
                     azure_speech_region=settings.get("azureSpeechRegion"),
-                    trace_id=request_id if edge_mode else None,
-                    sentence_index=seq if edge_mode else None,
+                    trace_id=request_id if (edge_mode or tts_mode == "piper") else None,
+                    sentence_index=seq if (edge_mode or tts_mode == "piper") else None,
                     first_audio_event=first_audio_event if edge_mode else None,
                 )
                 async for chunk, visemes, blendshapes in stream:
@@ -1262,20 +1275,23 @@ async def websocket_endpoint(websocket: WebSocket):
                     results.append((b64, visemes, blendshapes))
                 return results
 
-            async def _synthesize_with_deadlines(text_to_speak: str, seq: int, voice: str, *, allow_hedge: bool = True):
+            async def _synthesize_with_deadlines(text_to_speak: str, seq: int, voice: str, *, allow_hedge: bool = True, first_audio_limit_s: Optional[float] = None):
                 async with EDGE_TTS_CONNECTION_LIMIT:
                     return await _synthesize_with_deadlines_limited(
-                        text_to_speak, seq, voice, allow_hedge=allow_hedge,
+                        text_to_speak, seq, voice,
+                        allow_hedge=allow_hedge,
+                        first_audio_limit_s=first_audio_limit_s,
                     )
 
-            async def _synthesize_with_deadlines_limited(text_to_speak: str, seq: int, voice: str, *, allow_hedge: bool = True):
+            async def _synthesize_with_deadlines_limited(text_to_speak: str, seq: int, voice: str, *, allow_hedge: bool = True, first_audio_limit_s: Optional[float] = None):
                 global _EDGE_ACTIVE_SYNTHESES
                 _EDGE_ACTIVE_SYNTHESES += 1
                 total_timeout = max(25.0, 0.25 * len(text_to_speak))
+                effective_first_audio_timeout = first_audio_limit_s if first_audio_limit_s is not None else first_audio_timeout_s
                 try:
                     return await synthesize_edge_hedged(
                         lambda ev: _synthesize_tts_chunk(text_to_speak, seq, voice, ev),
-                        first_audio_timeout_s=first_audio_timeout_s,
+                        first_audio_timeout_s=effective_first_audio_timeout,
                         total_timeout_s=total_timeout,
                         hedge_delay_s=EDGE_TTS_HEDGE_DELAY_S if allow_hedge else 0.0,
                         request_id=request_id,
@@ -1373,14 +1389,23 @@ async def websocket_endpoint(websocket: WebSocket):
                                 session_tts_recovery_counts["primary_attempts" if stage_name == "primary" else "fallback_attempts"] += 1
                                 attempt_started = time.perf_counter()
                                 voice = stage_voice
+                                # On primary attempt, bail out quickly (2.8s) if Microsoft routes us to a
+                                # stalled 6-8s node so we reconnect to a fast (~1.2s) node without waiting.
+                                stage_first_audio_s = (
+                                    min(first_audio_timeout_s, EDGE_TTS_FAST_FIRST_AUDIO_S)
+                                    if stage_name == "primary" and EDGE_TTS_FAST_FIRST_AUDIO_S > 0
+                                    else first_audio_timeout_s
+                                )
                                 logger.info(
                                     "[TTS_TRACE] request=%s seq=%d event=edge_synthesis_start "
                                     "stage=%s attempt=%d first_audio_timeout_s=%.1f total_timeout_s=%.1f voice=%s",
-                                    request_id, seq, stage_name, attempts, first_audio_timeout_s,
+                                    request_id, seq, stage_name, attempts, stage_first_audio_s,
                                     max(25.0, 0.25 * len(text_to_speak)), voice,
                                 )
                                 try:
-                                    chunks_list = await _synthesize_with_deadlines(text_to_speak, seq, voice)
+                                    chunks_list = await _synthesize_with_deadlines(
+                                        text_to_speak, seq, voice, first_audio_limit_s=stage_first_audio_s,
+                                    )
                                     if not chunks_list:
                                         raise RuntimeError("Edge-TTS returned no audio")
                                     parts_for_send = [(a, v, b, 0, 1) for a, v, b in chunks_list]
@@ -1590,7 +1615,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         sentence_buffer.count("\u3010") > sentence_buffer.count("\u3011") or
                         bool(re.search(r"https?://\S*$|www\.\S*$", sentence_buffer))
                     )
-                    if edge_mode:
+                    if edge_mode or tts_mode == "piper":
                         if not has_unclosed_link:
                             ready_chunks, sentence_buffer = take_tts_chunks(
                                 sentence_buffer, final=False, max_chars=TTS_MAX_CHARS,

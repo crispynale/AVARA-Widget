@@ -416,7 +416,8 @@ export class AudioService {
                 } else {
                     throw new Error('Unsupported audio data format');
                 }
-                const audioBuffer = await this.sharedCtx.decodeAudioData(arrayBuffer);
+                const decodedBuffer = await this.sharedCtx.decodeAudioData(arrayBuffer);
+                const audioBuffer = this._trimSilence(decodedBuffer);
                 const queuedAt = performance.now();
                 const item = {
                     buffer: audioBuffer,
@@ -442,6 +443,9 @@ export class AudioService {
                 this._startPlaybackIfNeeded();
             } catch (err) {
                 AudioService.pendingRequests = Math.max(0, (AudioService.pendingRequests || 1) - 1);
+                if (trace?.requestId && Number.isInteger(trace?.seq)) {
+                    this.skipTTS(trace);
+                }
                 if (AudioService.pendingRequests === 0 && AudioService.decodedQueue.length === 0 && !AudioService.activeSourceNode) {
                     AudioService.isPlaybackRunning = false;
                 }
@@ -449,6 +453,55 @@ export class AudioService {
                 reject(err);
             }
         });
+    }
+
+    /**
+     * Trims leading/trailing MP3 encoder silence from Edge-TTS chunks so sentences
+     * flow naturally without ~350-500ms artificial gaps between chunks.
+     */
+    static _trimSilence(audioBuffer, threshold = 0.004, leadPadMs = 20, tailPadMs = 65, fadeMs = 5) {
+        try {
+            if (!audioBuffer || !this.sharedCtx || audioBuffer.length < 256) return audioBuffer;
+            const sr = audioBuffer.sampleRate;
+            const ch0 = audioBuffer.getChannelData(0);
+            const len = ch0.length;
+
+            let start = 0;
+            while (start < len && Math.abs(ch0[start]) < threshold) start++;
+            if (start >= len) return audioBuffer; // pure silence, leave untouched
+
+            let end = len - 1;
+            while (end > start && Math.abs(ch0[end]) < threshold) end--;
+
+            const leadSamples = Math.round((leadPadMs / 1000) * sr);
+            const tailSamples = Math.round((tailPadMs / 1000) * sr);
+            const trimStart = Math.max(0, start - leadSamples);
+            const trimEnd = Math.min(len, end + 1 + tailSamples);
+            const newLen = trimEnd - trimStart;
+
+            // Only allocate a trimmed buffer if we actually save at least 40ms
+            if (newLen <= 0 || len - newLen < Math.round(0.04 * sr)) {
+                return audioBuffer;
+            }
+
+            const numChannels = audioBuffer.numberOfChannels;
+            const trimmed = this.sharedCtx.createBuffer(numChannels, newLen, sr);
+            const fadeSamples = Math.min(Math.round((fadeMs / 1000) * sr), Math.floor(newLen / 4));
+
+            for (let c = 0; c < numChannels; c++) {
+                const src = audioBuffer.getChannelData(c);
+                const dst = trimmed.getChannelData(c);
+                dst.set(src.subarray(trimStart, trimEnd));
+                for (let i = 0; i < fadeSamples; i++) {
+                    const g = i / fadeSamples;
+                    dst[i] *= g;
+                    dst[newLen - 1 - i] *= g;
+                }
+            }
+            return trimmed;
+        } catch {
+            return audioBuffer;
+        }
     }
 
     static _enqueueDecoded(item) {

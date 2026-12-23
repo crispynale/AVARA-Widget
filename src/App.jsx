@@ -453,7 +453,7 @@ export default function App({ isExtension = isExtensionEnvironment }) {
       });
     } else {
       fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(nextSettings) })
-        .then(() => message.success('Настройки сохранены')).catch(() => message.error('Не удалось сохранить настройки'));
+        .then(() => message.success(ui.topbar.savedOk)).catch(() => message.error(ui.topbar.savedErr));
     }
     setPreviewSettings(null);
     setPanelMode('chat');
@@ -490,9 +490,9 @@ export default function App({ isExtension = isExtensionEnvironment }) {
           style={!isOpen ? { display: 'none' } : undefined}
           aria-label="Чат с AI-ассистентом"
         >
-      <div className="widget-topbar">{panelMode === 'settings' ? <div className="widget-brand widget-brand--settings"><button className="widget-icon-button" onClick={closeSettings} aria-label={ui.topbar.backToChat}><ArrowLeft size={18} /></button><span>{ui.topbar.settings}</span></div> : <div className="widget-brand"><span className={`connection-dot ${isConnected ? 'connection-dot--ready' : ''}`} /><span>Nika</span><small>{ui.status[displayStatus] || ui.status.idle}</small></div>}<div className="widget-actions">
+      <div className="widget-topbar">{panelMode === 'settings' ? <div className="widget-brand widget-brand--settings"><button className="widget-icon-button" onClick={closeSettings} aria-label={ui.topbar.backToChat}><ArrowLeft size={18} /></button><span>{ui.topbar.settings}</span></div> : <div className="widget-brand"><span className={`connection-dot ${isConnected ? 'connection-dot--ready' : ''}`} /><span>AVARA</span><small>{!isConnected ? ui.status.offline : (ui.status[displayStatus] || ui.status.idle)}</small></div>}<div className="widget-actions">
         {panelMode === 'chat' && <><button className="widget-icon-button" onClick={toggleAudio} title={audioEnabled ? ui.topbar.muteVoice : ui.topbar.unmuteVoice}>{audioEnabled ? <Volume2 size={17} /> : <VolumeX size={17} />}</button><button className="widget-icon-button" onClick={() => setPanelMode('settings')} title={ui.topbar.settings}><SettingsIcon size={17} /></button>{messages.length > 0 && <button className="widget-icon-button widget-icon-button--danger" onClick={clearChat} title={ui.topbar.clearChat}><Trash2 size={16} /></button>}</>}
-        <button className="widget-icon-button" onClick={() => handleSetOpen(false)} title="Свернуть"><ChevronDown size={18} /></button>
+        <button className="widget-icon-button" data-avara-collapse="true" onClick={() => handleSetOpen(false)} title={ui.topbar.minimize} aria-label={ui.topbar.minimize}><ChevronDown size={18} /></button>
       </div></div>
       {panelMode === 'settings' && (
         <Settings settings={settings} onSave={saveSettings} onCancel={closeSettings} />
@@ -523,7 +523,12 @@ export default function App({ isExtension = isExtensionEnvironment }) {
                       draggable={false}
                     />
                   </div>
-                  <div className="widget-greeting__title">Готова к общению</div>
+                  <div className="widget-greeting__title">{ui.topbar.greetingTitle}</div>
+                  {!isConnected && (
+                    <div style={{ fontSize: 12, color: 'rgba(148, 163, 184, 0.9)', marginTop: 4, textAlign: 'center' }}>
+                      {ui.topbar.offlineHint}
+                    </div>
+                  )}
                 </div>
 
                 {(activeSettings.widgetSize !== 'small' || !showAvatar) && (
@@ -552,10 +557,10 @@ export default function App({ isExtension = isExtensionEnvironment }) {
           </div>
         )}
         <form className="widget-composer" onSubmit={(event) => { event.preventDefault(); submit(input); }}>
-          <button type="button" className={`widget-round-button ${isRecording ? 'widget-round-button--active' : ''}`} disabled={!isConnected} onPointerDown={startRecording} onPointerUp={finishRecording} onPointerLeave={finishRecording} aria-label="Удерживайте для записи" title="Удерживайте для записи">{isRecording ? <span className="recording-bars" /> : <Mic size={18} />}</button>
-          <input value={input} onChange={(event) => setInput(event.target.value)} placeholder={isConnected ? ui.topbar.inputPlaceholder : '...'} disabled={!isConnected} aria-label={ui.topbar.inputPlaceholder} />
+          <button type="button" className={`widget-round-button ${isRecording ? 'widget-round-button--active' : ''}`} disabled={!isConnected} onPointerDown={startRecording} onPointerUp={finishRecording} onPointerLeave={finishRecording} aria-label={ui.topbar.holdToSpeak} title={ui.topbar.holdToSpeak}>{isRecording ? <span className="recording-bars" /> : <Mic size={18} />}</button>
+          <input value={input} onChange={(event) => setInput(event.target.value)} placeholder={isConnected ? ui.topbar.inputPlaceholder : ui.topbar.connecting} disabled={!isConnected} aria-label={isConnected ? ui.topbar.inputPlaceholder : ui.topbar.connecting} />
           {status === 'thinking' || isSpeaking ? (
-            <button type="button" className="widget-round-button widget-round-button--stop" onClick={stopSpeaking} aria-label="Stop" title="Stop">
+            <button type="button" className="widget-round-button widget-round-button--stop" onClick={stopSpeaking} aria-label={ui.topbar.stop} title={ui.topbar.stop}>
               <Square size={14} fill="currentColor" />
             </button>
           ) : (

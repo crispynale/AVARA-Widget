@@ -4,6 +4,7 @@ import { viteStaticCopy } from 'vite-plugin-static-copy';
 import path from 'path';
 
 export default defineConfig({
+  publicDir: false,
   plugins: [
     react(),
     viteStaticCopy({
@@ -11,6 +12,10 @@ export default defineConfig({
         {
           src: 'extension/manifest.json',
           dest: '.'
+        },
+        {
+          src: 'extension/icons/*',
+          dest: 'icons'
         },
         {
           src: 'public/assets/*',
